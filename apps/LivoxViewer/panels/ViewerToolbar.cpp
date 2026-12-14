@@ -2,7 +2,6 @@
 
 #include "ThemeIconUtils.h"
 #include "utils/DeviceModelResource.h"
-#include "widgets/ParameterOptionButtons.h"
 #include "widgets/SwitchCheckBox.h"
 #include "plugins/StlModel/StlModelLoader.h"
 
@@ -546,24 +545,6 @@ QSpinBox* cloneSpinBox(QSpinBox* source, QWidget* parent)
     return spin;
 }
 
-QDoubleSpinBox* cloneDoubleSpinBox(QDoubleSpinBox* source, QWidget* parent)
-{
-    QDoubleSpinBox* spin = new QDoubleSpinBox(parent);
-    spin->setRange(source->minimum(), source->maximum());
-    spin->setDecimals(source->decimals());
-    spin->setSingleStep(source->singleStep());
-    spin->setSuffix(source->suffix());
-    spin->setValue(source->value());
-    QObject::connect(source, QOverload<double>::of(&QDoubleSpinBox::valueChanged), spin, [spin](double value) {
-        QSignalBlocker blocker(spin);
-        spin->setValue(value);
-    });
-    QObject::connect(spin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), source, [source](double value) {
-        source->setValue(value);
-    });
-    return spin;
-}
-
 void addWidgetAction(QMenu* menu, const QString& label, QWidget* widget)
 {
     QWidget* row = new QWidget(menu);
@@ -941,53 +922,24 @@ QWidget* LivoxViewerWindow::createViewerToolbar(QWidget* parent)
     toolbarLayout->addWidget(displayGroup);
 
     ToolbarGroup* transformGroup = new ToolbarGroup("点云变换", viewerToolbar);
-    transformGroup->setCompactEnabled();
     projectionControlsGroup = transformGroup;
     QAction* projectionDepthAction = new QAction(QIcon(":/icons/projection_spherical.svg"), "球面投影", this);
     ThemeIconUtils::setThemedSvgIcon(projectionDepthAction, QStringLiteral(":/icons/projection_spherical.svg"));
     projectionDepthAction->setCheckable(true);
     projectionDepthAction->setChecked(projectionDepthEnabled);
-    projectionDepthAction->setToolTip("启用后按固定距离对深度进行投影，仅在球坐标点云时生效");
+    projectionDepthAction->setToolTip("球面投影（深度 5 m）");
     connect(projectionDepthAction, &QAction::toggled, this, &LivoxViewerWindow::onProjectionDepthToggled);
     projectionDepthCheck = createIconButton(projectionDepthAction, transformGroup, toolbarIconSize);
     transformGroup->addPrimaryWidget(projectionDepthCheck);
-
-    projectionDepthSpin = new QDoubleSpinBox(transformGroup);
-    projectionDepthSpin->setRange(0.0, 10000.0);
-    projectionDepthSpin->setDecimals(1);
-    projectionDepthSpin->setSingleStep(1.0);
-    projectionDepthSpin->setValue(projectionDepthMeters);
-    projectionDepthSpin->setSuffix(" m");
-    projectionDepthSpin->setToolTip("球坐标时，将 depth 投影到指定距离；0 表示使用原始 depth");
-    connect(projectionDepthSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, &LivoxViewerWindow::onProjectionDepthChanged);
-    QWidget* depthRow = createLabeledWidget("深度:", projectionDepthSpin, transformGroup);
-    transformGroup->addSecondaryWidget(depthRow);
 
     QAction* planarProjectionAction = new QAction(QIcon(":/icons/projection_planar.svg"), "平面投影", this);
     ThemeIconUtils::setThemedSvgIcon(planarProjectionAction, QStringLiteral(":/icons/projection_planar.svg"));
     planarProjectionAction->setCheckable(true);
     planarProjectionAction->setChecked(planarProjectionEnabled);
-    planarProjectionAction->setToolTip("启用平面投影模式，将半球面展开为平面图");
+    planarProjectionAction->setToolTip("平面投影（半径 10 m）");
     connect(planarProjectionAction, &QAction::toggled, this, &LivoxViewerWindow::onPlanarProjectionToggled);
     planarProjectionCheck = createIconButton(planarProjectionAction, transformGroup, toolbarIconSize);
     transformGroup->addPrimaryWidget(planarProjectionCheck);
-
-    planarRadiusSpin = new QDoubleSpinBox(transformGroup);
-    planarRadiusSpin->setRange(1.0, 1000.0);
-    planarRadiusSpin->setDecimals(1);
-    planarRadiusSpin->setSingleStep(1.0);
-    planarRadiusSpin->setValue(planarProjectionRadius);
-    planarRadiusSpin->setSuffix(" m");
-    planarRadiusSpin->setToolTip("平面投影的半径大小");
-    connect(planarRadiusSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, &LivoxViewerWindow::onPlanarProjectionRadiusChanged);
-    QWidget* radiusRow = createLabeledWidget("半径:", planarRadiusSpin, transformGroup);
-    transformGroup->addSecondaryWidget(radiusRow);
-
-    transformGroup->moreMenu()->addAction(projectionDepthAction);
-    addWidgetAction(transformGroup->moreMenu(), "投影深度", cloneDoubleSpinBox(projectionDepthSpin, transformGroup->moreMenu()));
-    transformGroup->moreMenu()->addAction(planarProjectionAction);
-    addWidgetAction(transformGroup->moreMenu(), "投影半径", cloneDoubleSpinBox(planarRadiusSpin, transformGroup->moreMenu()));
-    transformGroup->setVisible(false);
 
     ToolbarGroup* toolsGroup = new ToolbarGroup("点云工具", viewerToolbar);
     toolsGroup->setCompactEnabled();
@@ -1338,30 +1290,4 @@ QWidget* LivoxViewerWindow::createViewerToolbar(QWidget* parent)
     toolbarLayout->addWidget(transformGroup);
 
     return viewerToolbar;
-}
-
-void LivoxViewerWindow::updateProjectionControlsVisibility()
-{
-    bool isSpherical = false;
-    if (QWidget* control = parameterState.controls.value(kKeyPclDataType, nullptr)) {
-        if (ParameterOptionButtons::isOptionControl(control)) {
-            isSpherical = (ParameterOptionButtons::currentIndex(control) == 2);
-        }
-    }
-
-    if (projectionControlsGroup) {
-        projectionControlsGroup->setVisible(isSpherical);
-    }
-    if (projectionDepthCheck) {
-        projectionDepthCheck->setEnabled(isSpherical);
-    }
-    if (projectionDepthSpin) {
-        projectionDepthSpin->setEnabled(isSpherical && projectionDepthEnabled);
-    }
-    if (planarProjectionCheck) {
-        planarProjectionCheck->setEnabled(isSpherical);
-    }
-    if (planarRadiusSpin) {
-        planarRadiusSpin->setEnabled(isSpherical && planarProjectionEnabled);
-    }
 }

@@ -11,10 +11,6 @@
 
 void LivoxViewerWindow::onParamConfigChanged(uint16_t key)
 {
-    if (key == kKeyPclDataType) {
-        updateProjectionControlsVisibility();
-    }
-
     LidarDeviceInfo currentDevice;
     if (!tryGetCurrentDevice(currentDevice) ||
         !currentDevice.is_connected ||
@@ -45,7 +41,6 @@ void LivoxViewerWindow::onParamConfigChanged(uint16_t key)
                     livox_status status = SetLivoxLidarPclDataType(currentDevice.handle, dataType, onAsyncControlResponse, this);
                     success = (status == kLivoxLidarStatusSuccess);
                     newValue = currentText;
-                    updateProjectionControlsVisibility();
                     break;
                 }
                 case kKeyPatternMode: {

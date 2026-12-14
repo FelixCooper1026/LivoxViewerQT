@@ -232,27 +232,13 @@ void LivoxViewerWindow::applyPointCloudBackground()
     });
 }
 
-void LivoxViewerWindow::onProjectionDepthChanged(double meters)
-{
-    if (meters < 0.0) meters = 0.0;
-    projectionDepthMeters = static_cast<float>(meters);
-    if (playbackState.active && playbackState.frame >= 0) {
-        showLvx2PlaybackFrame(playbackState.frame);
-    }
-}
-
 void LivoxViewerWindow::onProjectionDepthToggled(bool enabled)
 {
     if (enabled && planarProjectionCheck && planarProjectionCheck->defaultAction()) {
         planarProjectionCheck->defaultAction()->setChecked(false);
     }
     projectionDepthEnabled = enabled;
-    if (projectionDepthSpin) {
-        projectionDepthSpin->setEnabled(enabled);
-    }
-    if (playbackState.active && playbackState.frame >= 0) {
-        showLvx2PlaybackFrame(playbackState.frame);
-    }
+    invalidateRealtimePointCloudProjection();
     logMessage(enabled ? "深度投影已启用" : "深度投影已关闭");
 }
 
@@ -262,40 +248,17 @@ void LivoxViewerWindow::onPlanarProjectionToggled(bool enabled)
         projectionDepthCheck->defaultAction()->setChecked(false);
     }
     planarProjectionEnabled = enabled;
+    invalidateRealtimePointCloudProjection();
     if (enabled) {
         logMessage("平面投影模式已启用");
         statusLabelBar->setText("平面投影模式已启用");
-        forEachPointCloudView([](PointCloudView* view) {
-            view->resetView();
-            view->setTopDownView();
-        });
+        realtimePointCloudView->setViewPreset(PointCloudView::ViewPreset::PlanarProjection);
     } else {
         logMessage("平面投影模式已关闭");
         statusLabelBar->setText("平面投影模式已关闭");
-        forEachPointCloudView([](PointCloudView* view) {
-            view->resetView();
-        });
-    }
-    if (planarRadiusSpin) {
-        planarRadiusSpin->setEnabled(enabled);
-    }
-    if (playbackState.active && playbackState.frame >= 0) {
-        showLvx2PlaybackFrame(playbackState.frame);
+        realtimePointCloudView->resetView();
     }
     updatePointCloudLegend();
-}
-
-void LivoxViewerWindow::onPlanarProjectionRadiusChanged(double radius)
-{
-    if (radius < 1.0) radius = 1.0;
-    planarProjectionRadius = static_cast<float>(radius);
-    if (planarProjectionEnabled) {
-        updatePointCloudLegend();
-        if (playbackState.active && playbackState.frame >= 0) {
-            showLvx2PlaybackFrame(playbackState.frame);
-        }
-    }
-    logMessage(QString("平面投影半径已设置为 %1 m").arg(radius));
 }
 
 void LivoxViewerWindow::onPointCloudVisualizationToggled(bool enabled)

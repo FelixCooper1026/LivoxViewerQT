@@ -209,22 +209,6 @@ void LivoxViewerWindow::initializeUserInterface()
     setCentralWidget(centralContainer);
     resize(defaultMainWindowSize());
 
-    // 初始化深度投影控件状态（仅在球坐标时可用）
-    if (projectionDepthCheck) {
-        projectionDepthCheck->setEnabled(false);  // 默认禁用，直到选择球坐标
-    }
-    if (projectionDepthSpin) {
-        projectionDepthSpin->setEnabled(false);  // 默认禁用，直到选择球坐标
-    }
-
-    // 初始化平面投影控件状态（仅在球坐标时可用）
-    if (planarProjectionCheck) {
-        planarProjectionCheck->setEnabled(false);  // 默认禁用，直到选择球坐标
-    }
-    if (planarRadiusSpin) {
-        planarRadiusSpin->setEnabled(false);  // 默认禁用，直到选择球坐标
-    }
-
     createDevicePanel();
     createParameterPanel();
     createImuPanel();

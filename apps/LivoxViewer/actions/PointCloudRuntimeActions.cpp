@@ -30,11 +30,18 @@ void LivoxViewerWindow::decodePointCloudPacket(uint32_t handle, uint8_t dev_type
 
 void LivoxViewerWindow::resetRealtimePointCloudWindow()
 {
-    realtimeLastPresentedSequence = 0;
+    realtimeLastPresentedSequence = realtimeProjectionSequence;
     realtimePointCloudSegmentTimestamps.clear();
     if (realtimePointCloudView) {
         realtimePointCloudView->clearPointCloudSegments();
     }
+}
+
+void LivoxViewerWindow::invalidateRealtimePointCloudProjection()
+{
+    // The queue also feeds recording. Skip earlier packets for display only.
+    realtimeProjectionSequence = nextPendingPointCloudSequence - 1;
+    realtimeProjectionNeedsReset = true;
 }
 
 void LivoxViewerWindow::applyPointCloudPipeline(PointCloudFrame& frame, PointCloudView* targetView)
@@ -90,6 +97,10 @@ void LivoxViewerWindow::onRenderTick()
     }
 
     const bool measurementViewActive = realtimePointCloudView && realtimePointCloudView->isMeasurementModeEnabled();
+    if (realtimeProjectionNeedsReset && pointCloudVisualizationEnabled && !measurementViewActive) {
+        resetRealtimePointCloudWindow();
+        realtimeProjectionNeedsReset = false;
+    }
     if (measurementViewActive && !pointCloudFileCaptureActive) {
         {
             QMutexLocker locker(&frameMutex);
@@ -205,6 +216,13 @@ void LivoxViewerWindow::onRenderTick()
 
     for (auto it = displaySegments.begin(); it != displaySegments.end(); ++it) {
         PointCloudFrame& segment = it.value();
+        if (planarProjectionEnabled) {
+            PointCloudProjection::projectCartesianToPlane(
+                segment.points.data(), static_cast<std::size_t>(segment.points.size()), planarProjectionRadius);
+        } else if (projectionDepthEnabled) {
+            PointCloudProjection::projectCartesianToSphere(
+                segment.points.data(), static_cast<std::size_t>(segment.points.size()), projectionDepthMeters);
+        }
         applyPointCloudPipeline(segment, realtimePointCloudView);
         realtimePointCloudView->appendPointCloudSegment(std::move(segment.points));
         realtimePointCloudSegmentTimestamps.enqueue(segment.timestamp);

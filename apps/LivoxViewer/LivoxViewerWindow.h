@@ -279,7 +279,6 @@ private:
     void updatePointCloudLegend();
     void recolorPointCloudViews();
     void applyPointCloudBackground();
-    void updateProjectionControlsVisibility();
     void syncReflectivityColorScaleControls();
     void syncPointCloudVisualizationAction();
     void syncPointCloudStlModelAction();
@@ -293,6 +292,7 @@ private:
     // 点云处理
     void decodePointCloudPacket(uint32_t handle, uint8_t dev_type, const LivoxLidarEthernetPacket* packet);
     void resetRealtimePointCloudWindow();
+    void invalidateRealtimePointCloudProjection();
     void applyPointCloudPipeline(PointCloudFrame& frame, PointCloudView* targetView = nullptr);
     bool loadLvxPlaybackFile(const QString& filePath);
     bool loadLvx2PlaybackFile(const QString& filePath);
@@ -453,6 +453,8 @@ private:
     QMutex frameMutex;
     uint64_t frameIntervalMs = 100; // 100ms帧间隔
     quint64 nextPendingPointCloudSequence = 1;
+    quint64 realtimeProjectionSequence = 0;
+    bool realtimeProjectionNeedsReset = false;
     quint64 realtimeLastPresentedSequence = 0;
     QQueue<uint64_t> realtimePointCloudSegmentTimestamps;
     uint32_t realtimePointCloudSourceHandle = 0;
@@ -591,10 +593,8 @@ private:
     QAction* overflowReflectivityScaleAction = nullptr;
     QWidget* reflectivityScaleRow = nullptr;
     QWidget* projectionControlsGroup = nullptr;
-    QDoubleSpinBox* projectionDepthSpin = nullptr;
     QToolButton* projectionDepthCheck = nullptr;
     QToolButton* planarProjectionCheck = nullptr;
-    QDoubleSpinBox* planarRadiusSpin = nullptr;
     QTableView* selectionTable = nullptr;
     // 点属性弹窗
     QDockWidget* attrDock = nullptr;
@@ -636,14 +636,12 @@ private:
     float distanceLegendMax = 100.0f;
     float elevationLegendMin = -5.0f;
     float elevationLegendMax = 5.0f;
-    // 球坐标深度投影（m）。0 表示使用原始深度
-    float projectionDepthMeters = 1.0f;
-    // 深度投影启用状态（仅在球坐标时生效）
+    static constexpr float projectionDepthMeters = 5.0f;
     bool projectionDepthEnabled = false;
 
     // 平面投影相关参数
     bool planarProjectionEnabled = false;  // 是否启用平面投影
-    float planarProjectionRadius = 10.0f;  // 平面投影半径（米）
+    static constexpr float planarProjectionRadius = 10.0f;
 
     // 点云可视化控制
     bool pointCloudVisualizationEnabled = true;  // 是否启用点云可视化
@@ -813,9 +811,7 @@ private slots:
     void onPointOpacityChanged(int percent);
     void onColorModeClicked(int index);
     void onProjectionDepthToggled(bool enabled);
-    void onProjectionDepthChanged(double meters);
     void onPlanarProjectionToggled(bool enabled);
-    void onPlanarProjectionRadiusChanged(double radius);
     void onPointCloudVisualizationToggled(bool enabled);
     void onSelectionFinished();
     void onSelectionPointsReady(QVector<PointCloudPoint> points, int zeroPointCount);

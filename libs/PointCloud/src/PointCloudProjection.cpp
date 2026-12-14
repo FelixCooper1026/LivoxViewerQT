@@ -57,4 +57,45 @@ PointCloudPoint projectSpherical(uint32_t depthRaw,
     return point;
 }
 
+void projectCartesianToSphere(PointCloudPoint* points, std::size_t count, float radius)
+{
+    for (std::size_t i = 0; i < count; ++i) {
+        PointCloudPoint& point = points[i];
+        if (point.spherical) {
+            continue;
+        }
+
+        const float distanceSquared = point.x * point.x + point.y * point.y + point.z * point.z;
+        if (distanceSquared == 0.0f) {
+            continue;
+        }
+
+        const float scale = radius / std::sqrt(distanceSquared);
+        point.x *= scale;
+        point.y *= scale;
+        point.z *= scale;
+    }
+}
+
+void projectCartesianToPlane(PointCloudPoint* points, std::size_t count, float radius)
+{
+    const float azimuthScale = radius / kPi;
+    const float elevationScale = 2.0f * azimuthScale;
+    for (std::size_t i = 0; i < count; ++i) {
+        PointCloudPoint& point = points[i];
+        if (point.spherical) {
+            continue;
+        }
+
+        const float horizontalSquared = point.x * point.x + point.y * point.y;
+        if (horizontalSquared == 0.0f && point.z == 0.0f) {
+            continue;
+        }
+
+        point.x = azimuthScale * std::atan2(point.y, point.x);
+        point.y = elevationScale * std::atan2(point.z, std::sqrt(horizontalSquared));
+        point.z = 0.0f;
+    }
+}
+
 } // namespace PointCloudProjection

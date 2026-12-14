@@ -854,7 +854,6 @@ bool LivoxViewerWindow::updateParameterControl(uint16_t key, const uint8_t* valu
         ParameterOptionButtons::setSignalsBlocked(control, true);
         ParameterOptionButtons::setCurrentIndex(control, id);
         ParameterOptionButtons::setSignalsBlocked(control, false);
-        if (key == kKeyPclDataType) updateProjectionControlsVisibility();
         return true;
     }
     switch (key) {

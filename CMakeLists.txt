@@ -760,6 +760,7 @@ elseif(IS_WINDOWS)
     target_link_libraries(LivoxViewerQT PRIVATE
         ws2_32  # Windows Socket库
         winmm   # Windows多媒体库
+        shell32
     )
 
     set(NPCAP_SDK_DIR "${THIRD_PARTY_ROOT}/npcap-sdk-1.16")

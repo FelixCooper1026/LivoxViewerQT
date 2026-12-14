@@ -69,7 +69,8 @@ public:
         Back = 2,
         Left = 3,
         Right = 4,
-        Top = 5
+        Top = 5,
+        PlanarProjection = 6
     };
 
     enum class ProjectionMode {
