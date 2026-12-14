@@ -8,12 +8,16 @@
 #include <QApplication>
 #include <QFile>
 #include <QHostAddress>
-#include <QProcess>
 #include <QStringList>
 #include <QTimer>
 #include <QUdpSocket>
 
-#ifndef _WIN32
+#ifdef _WIN32
+#include <QWinEventNotifier>
+#include <windows.h>
+#include <shellapi.h>
+#else
+#include <QProcess>
 #include <cerrno>
 #include <sys/socket.h>
 #include <net/if.h>
@@ -42,6 +46,7 @@ QString netmaskOrDefault(const QString& netmask)
     return netmask.isEmpty() ? QString("255.255.255.0") : netmask;
 }
 
+#ifndef _WIN32
 QString prefixLengthFromNetmask(const QString& netmask)
 {
     const quint32 mask = QHostAddress(netmaskOrDefault(netmask)).toIPv4Address();
@@ -53,6 +58,7 @@ QString prefixLengthFromNetmask(const QString& netmask)
     }
     return QString::number(prefix);
 }
+#endif
 
 bool isHostIpBindable(const QString& hostIp)
 {
@@ -543,21 +549,71 @@ void LivoxViewerWindow::updateHostIPForDeviceAsync(const NetworkInterfaceService
     logMessage(QString("[Network] Start async IP reconfiguration: iface=%1, newIp=%2")
                    .arg(iface.displayName, targetHostIp));
 
-    const QString interfaceName = iface.systemName;
+    const auto onAddressChanged = [this, interfaceName = iface.systemName, targetHostIp]() {
+        logMessage("[Network] IP reconfiguration command completed");
+        waitForHostIpThenInitializeSdk(interfaceName, targetHostIp, 20);
+    };
+
+#ifdef _WIN32
+    const auto onFailure = [this, interfaceName = iface.displayName, targetHostIp, netmask](const QString& reason) {
+        logMessage(QStringLiteral("[Network] %1。可手动将「%2」设置为 %3，子网掩码 %4，然后刷新网卡列表。")
+                       .arg(reason, interfaceName, targetHostIp, netmaskOrDefault(netmask)));
+        setRealtimeState(RealtimeConnectionState::Error);
+    };
+
+    wchar_t systemDirectory[MAX_PATH];
+    const UINT length = GetSystemDirectoryW(systemDirectory, MAX_PATH);
+    if (length == 0 || length >= MAX_PATH) {
+        onFailure(QStringLiteral("无法定位 Windows 系统目录"));
+        return;
+    }
+    const std::wstring netsh = QString::fromWCharArray(systemDirectory, length).toStdWString() + L"\\netsh.exe";
+    const int interfaceIndex = QNetworkInterface::interfaceIndexFromName(iface.systemName);
+    const std::wstring arguments = QStringLiteral("interface ipv4 set address name=%1 source=static address=%2 mask=%3 gateway=none")
+                                       .arg(interfaceIndex)
+                                       .arg(targetHostIp, netmaskOrDefault(netmask))
+                                       .toStdWString();
+    SHELLEXECUTEINFOW execution{};
+    execution.cbSize = sizeof(execution);
+    execution.fMask = SEE_MASK_NOCLOSEPROCESS;
+    execution.hwnd = reinterpret_cast<HWND>(winId());
+    execution.lpVerb = L"runas";
+    execution.lpFile = netsh.c_str();
+    execution.lpParameters = arguments.c_str();
+    execution.nShow = SW_HIDE;
+    if (!ShellExecuteExW(&execution)) {
+        const DWORD error = GetLastError();
+        onFailure(error == ERROR_CANCELLED
+                      ? QStringLiteral("已取消修改主机 IP 所需的管理员授权")
+                      : QStringLiteral("无法以管理员权限启动网卡改址（Windows 错误 %1）").arg(error));
+        return;
+    }
+
+    auto* notifier = new QWinEventNotifier(execution.hProcess, this);
+    connect(notifier, &QObject::destroyed, [process = execution.hProcess]() { CloseHandle(process); });
+    connect(notifier, &QWinEventNotifier::activated, this,
+            [notifier, onAddressChanged, onFailure](HANDLE process) {
+        notifier->setEnabled(false);
+        notifier->deleteLater();
+        DWORD exitCode;
+        if (!GetExitCodeProcess(process, &exitCode)) {
+            onFailure(QStringLiteral("无法读取网卡改址结果（Windows 错误 %1）").arg(GetLastError()));
+        } else if (exitCode != 0) {
+            onFailure(QStringLiteral("网卡改址失败（netsh 退出码 %1）").arg(exitCode));
+        } else {
+            onAddressChanged();
+        }
+    });
+#else
     QProcess* process = new QProcess(this);
     connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
-            this, [this, process, interfaceName, targetHostIp](int exitCode, QProcess::ExitStatus exitStatus) {
+            this, [this, process, onAddressChanged](int exitCode, QProcess::ExitStatus exitStatus) {
         const QString stdoutText = QString::fromLocal8Bit(process->readAllStandardOutput()).trimmed();
         const QString stderrText = QString::fromLocal8Bit(process->readAllStandardError()).trimmed();
         process->deleteLater();
 
         if (exitStatus == QProcess::NormalExit && exitCode == 0) {
-            logMessage("[Network] IP reconfiguration command completed");
-            if (!updateConfigFileIP(targetHostIp)) {
-                setRealtimeState(RealtimeConnectionState::Error);
-                return;
-            }
-            waitForHostIpThenInitializeSdk(interfaceName, targetHostIp, 20);
+            onAddressChanged();
             return;
         }
 
@@ -568,14 +624,6 @@ void LivoxViewerWindow::updateHostIPForDeviceAsync(const NetworkInterfaceService
         scheduleDiscoveryRetry(5000);
     });
 
-#ifdef _WIN32
-    const QString ifaceName = iface.displayName.isEmpty() ? iface.systemName : iface.displayName;
-    QStringList arguments;
-    arguments << "interface" << "ip" << "set" << "address"
-              << ("name=" + ifaceName)
-              << "static" << targetHostIp << netmaskOrDefault(netmask);
-    process->start("netsh", arguments);
-#else
     const QString prefix = prefixLengthFromNetmask(netmask);
     const QString cidr = QString("%1/%2").arg(targetHostIp, prefix);
     const QString script =

@@ -12,7 +12,7 @@ LivoxViewerQT 是一个基于 Qt 的 Livox 激光雷达设备控制与数据可�
 - Livox PCAP 数据提取，支持提取点云、IMU、推送信息数据
 - LVX、LVX2、PCAP/PCAPNG/CAP、ROS1 bag、ROS2 db3/metadata.yaml、MCAP 格式离线点云回放
 - ROSbag 播放支持 ROS1 uncompressed/lz4 chunk、ROS1/ROS2 MCAP、Livox CustomMsg、Livox/通用 PointCloud2 和无 IMU 纯 XYZ 点云
-- 剪枝移植后的 FAST_LIO 后端，支持在线 SLAM 与离线 SLAM
+- 在线与离线 SLAM 支持 FAST-LIO、GenZ-LIO 和纯雷达 FAST-LO，三种模式共用回环优化、动态检测和地图导出
 - SLAM 功能包含 LIO/LO 模式建图、轨迹、世界系/机体系点云显示、CSV/TUM 轨迹导出、PCD/LAS 全局地图导出
 - 基于 M-detector/FreeDOM 的动态目标检测 demo
 - 命令行离线 SLAM 诊断工具 `SlamReplayTool`
@@ -49,6 +49,7 @@ LivoxViewerQT/
     Rosbag/                              ROS1 bag、ROS2 db3、MCAP 读取与消息解析
     Slam/                                SLAM 数据源、同步、后端和地图导出
       third_party/fast_lio/              移植的 FAST_LIO/IKFoM/ikd-Tree 代码
+      third_party/genz_lio/              GenZ-LIO 自适应体素与混合度量里程计
       third_party/fast_lio_compat/       ROS/PCL 最小兼容头层
   plugins/
     StlModel/                            STL 模型加载插件
@@ -146,9 +147,12 @@ Linux 下可执行文件会优先从 `./livox_sdk_qt/lib` 查找 Livox SDK 动�
 build\cmd-msvc-Release\Release\SlamReplayTool.exe with_imu.pcap no_imu.pcap
 build\cmd-msvc-Release\Release\SlamReplayTool.exe --diagnose --max-frames 300 path\to\data.bag
 build\cmd-msvc-Release\Release\SlamReplayTool.exe --diagnose --source-only --max-frames 10 path\to\pointcloud_only.bag
+build\cmd-msvc-Release\Release\SlamReplayTool.exe --diagnose --genz --loop-closure --save-map --mdetector path\to\data.bag
 ```
 
-`--diagnose` 支持 `.pcap/.pcapng/.bag/.db3/.mcap/.yaml/.yml`，会输出数据源摘要、帧/点/IMU 覆盖统计和 FAST_LIO 后端处理结果。`--max-frames N` 只限制后端处理帧数，数据源仍完整加载并统计。`--source-only` 只加载数据源并输出帧统计，不启动 FAST_LIO，适合复验无 IMU 的普通点云文件播放。
+`--diagnose` 会输出数据源摘要、帧/点/IMU 覆盖统计、处理耗时分位数和回环结果。`--max-frames N` 只限制后端处理帧数，数据源仍完整加载并统计。`--source-only` 只检查数据源，适合复验无 IMU 文件。
+
+默认选择 FAST-LIO。用 `--genz` 选择 GenZ-LIO，或用 `--lidar-only` 选择 FAST-LO。`--mdetector` 和 `--freedom` 分别启用对应的动态检测与剔除。`--save-map` 开启完整地图输出和起终点重叠面统计。详见[建图设置和同包回归](tools/SlamReplayTool/SLAM_Regression.md)。
 
 ## 支持的数据源
 
@@ -172,6 +176,7 @@ ROSbag LiDAR topic 支持 Livox CustomMsg、Livox driver2 PointCloud2、允许�
 
 - [Livox SDK2](https://github.com/Livox-SDK/Livox-SDK2)
 - [FAST_LIO](https://github.com/hku-mars/FAST_LIO)
+- [GenZ-LIO](https://github.com/cocel-postech/genz-lio)（[本地移植说明](libs/Slam/third_party/genz_lio/README.md)）
 - [M-detector](https://github.com/hku-mars/M-detector)
 - [FreeDOM](https://github.com/LC-Robotics/FreeDOM)
 - [FAST_LIO_SAM](https://github.com/kahowang/FAST_LIO_SAM)

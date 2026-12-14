@@ -1,5 +1,6 @@
 #include "Backends/FastLio/FastLioSlamBackend.h"
 #include "Core/SlamRuntimeConfig.h"
+#include "Core/SlamMapSegment.h"
 #include "Io/LvxSlamSource.h"
 #include "Io/PcapSlamSource.h"
 #include "Io/RosbagSlamSource.h"
@@ -15,9 +16,11 @@
 #include <Eigen/Geometry>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <limits>
+#include <map>
 #include <utility>
 
 namespace {
@@ -144,7 +147,6 @@ struct ReplaySummary {
     int mapPoints = 0;
     int keyframeCount = 0;
     int loopClosureCount = 0;
-    int optimizedMapPoints = 0;
     qint64 finalKeyframeTailMs = 0;
     double finalKeyframeTailDistanceM = 0.0;
     double finalKeyframeTailZM = 0.0;
@@ -152,6 +154,10 @@ struct ReplaySummary {
     double correctedLast15SecZSpanM = 0.0;
     double correctedMaxFrameStepM = 0.0;
     qint64 processingMs = 0;
+    double p50Ms = 0, p95Ms = 0, p99Ms = 0, maxMs = 0;
+    int revisitCells = 0;
+    double revisitMedianM = 0, revisitP90M = 0;
+    int freeDomPoints = 0;
     qint64 finalizeMs = 0;
     qint64 stopMs = 0;
     SlamPose finalPose;
@@ -279,7 +285,44 @@ bool loadDiagnosticSource(const QString& filePath,
     return false;
 }
 
-ReplaySummary runFrames(const QVector<SlamInputFrame>& frames, const SlamRuntimeConfig& config)
+// Compare local height distributions at the beginning and end of a return trip.
+// Use only well populated, thin surfaces in both passes, without an inter-pass Z gate.
+void measureRevisit(QVector<SlamMapSegment>& segments, const QVector<SlamPose>& nodes,
+                    ReplaySummary& result)
+{
+    if (segments.isEmpty() || segments.back().timestampNs - segments.front().timestampNs < 6000000000LL)
+        return;
+    using Heights = std::vector<float>;
+    std::map<std::pair<int,int>, std::array<Heights,2>> grid;
+    for (auto& segment : segments) {
+        if (!nodes.isEmpty()) segment.correct(nodes);
+        const int pass = segment.timestampNs - segments.front().timestampNs > 3000000000LL;
+        for (const auto& p : std::as_const(segment.points)) {
+            const auto v = segment.correction.map(QVector3D(p.x, p.y, p.z));
+            if (v.x()*v.x() + v.y()*v.y() > 36) continue;
+            grid[{int(std::floor(v.x()*5)),int(std::floor(v.y()*5))}][pass].push_back(v.z());
+        }
+    }
+    Heights deltas;
+    for (auto& cell : grid) {
+        auto& pair = cell.second;
+        auto thin = [](Heights& h) {
+            if (h.size() < 8) return false;
+            std::sort(h.begin(), h.end());
+            return h[h.size()*9/10] - h[h.size()/10] <= 0.12f;
+        };
+        if (thin(pair[0]) && thin(pair[1]))
+            deltas.push_back(std::abs(pair[0][pair[0].size()/2] - pair[1][pair[1].size()/2]));
+    }
+    if (deltas.empty()) return;
+    std::sort(deltas.begin(), deltas.end());
+    result.revisitCells = int(deltas.size());
+    result.revisitMedianM = deltas[deltas.size()/2];
+    result.revisitP90M = deltas[deltas.size()*9/10];
+}
+
+ReplaySummary runFrames(const QVector<SlamInputFrame>& frames, const SlamRuntimeConfig& config,
+                        int statsEvery = 0)
 {
     ReplaySummary result;
     result.sourceFrames = frames.size();
@@ -295,8 +338,24 @@ ReplaySummary runFrames(const QVector<SlamInputFrame>& frames, const SlamRuntime
     processingTimer.start();
     QVector<SlamPose> framePoses;
     framePoses.reserve(frames.size());
-    QVector<int> framePoseEpochs;
-    framePoseEpochs.reserve(frames.size());
+    QVector<double> timings;
+    int windowStart = 0;
+    qint64 windowStartNs = 0;
+    auto reportWindow = [&]() {
+        if (timings.size() == windowStart) return;
+        const qint64 now = processingTimer.nsecsElapsed();
+        auto samples = timings.mid(windowStart);
+        std::sort(samples.begin(), samples.end());
+        QTextStream out(stdout);
+        out << "FRAME_WINDOW first=" << windowStart + 1 << " last=" << timings.size()
+            << " fps=" << 1.0e9 * double(samples.size()) / double(now - windowStartNs)
+            << " mapPoints=" << result.mapPoints
+            << " frameMs[p50,p95,max]=[" << samples[(samples.size() - 1) / 2] << ","
+            << samples[(samples.size() - 1) * 95 / 100] << "," << samples.back() << "]\n";
+        windowStart = int(timings.size());
+        windowStartNs = now;
+    };
+    QVector<SlamMapSegment> revisit;
     for (const SlamInputFrame& frame : frames) {
         if (config.imuEnabled && !frame.hasCompleteImuCoverage) {
             ++result.skippedIncompleteImuFrames;
@@ -314,6 +373,7 @@ ReplaySummary runFrames(const QVector<SlamInputFrame>& frames, const SlamRuntime
         }
 
         ++result.processedFrames;
+        timings.push_back(output.backendMs);
         if (output.status == SlamStatusCode::InitializingImu) {
             ++result.initializingFrames;
         } else if (output.status == SlamStatusCode::Running) {
@@ -321,6 +381,9 @@ ReplaySummary runFrames(const QVector<SlamInputFrame>& frames, const SlamRuntime
         }
         result.trajectoryPoints += output.newTrajectoryPoints.size();
         if (!output.newGlobalMapPoints.isEmpty()) {
+            if (frame.frameEndNs - frames.front().frameEndNs <= 3000000000LL ||
+                frames.back().frameEndNs - frame.frameEndNs <= 3000000000LL)
+                revisit.push_back({frame.frameEndNs, output.newGlobalMapPoints, {}, {}});
             ++result.mapFrames;
             result.globalMapPoints += output.newGlobalMapPoints.size();
         }
@@ -330,17 +393,25 @@ ReplaySummary runFrames(const QVector<SlamInputFrame>& frames, const SlamRuntime
         result.finalPose = output.currentPose;
         if (output.currentPoseValid) {
             framePoses.push_back(output.currentPose);
-            framePoseEpochs.push_back(output.poseCorrectionEpoch);
         }
+        if (statsEvery && timings.size() - windowStart == statsEvery) reportWindow();
     }
     result.processingMs = processingTimer.elapsed();
+    if (statsEvery) reportWindow();
+    if (!timings.isEmpty()) {
+        std::sort(timings.begin(), timings.end());
+        result.p50Ms = timings.at((timings.size() - 1) * 50 / 100);
+        result.p95Ms = timings.at((timings.size() - 1) * 95 / 100);
+        result.p99Ms = timings.at((timings.size() - 1) * 99 / 100);
+        result.maxMs = timings.back();
+    }
 
     if (result.processedFrames == 0) {
         result.error = QStringLiteral("no input frame was processed");
         return result;
     }
     if (result.runningFrames == 0 || result.trajectoryPoints == 0) {
-        result.error = QStringLiteral("FAST_LIO replay did not produce running pose/trajectory output");
+        result.error = QStringLiteral("SLAM replay did not produce running pose/trajectory output");
         return result;
     }
 
@@ -355,9 +426,10 @@ ReplaySummary runFrames(const QVector<SlamInputFrame>& frames, const SlamRuntime
         return result;
     }
     result.finalizeMs = finalizeTimer.elapsed();
+    measureRevisit(revisit, finalOutput.keyframeCorrections, result);
+    result.freeDomPoints = int(finalOutput.freeDomStaticMapPoints.size());
     result.keyframeCount = finalOutput.keyframeCount;
     result.loopClosureCount = finalOutput.loopClosureCount;
-    result.optimizedMapPoints = finalOutput.optimizedGlobalMapPoints.size();
     result.finalPose = finalOutput.currentPose;
     if (!finalOutput.optimizedTrajectory.isEmpty()) {
         const SlamPose& finalKeyframePose = finalOutput.optimizedTrajectory.back().pose;
@@ -369,21 +441,6 @@ ReplaySummary runFrames(const QVector<SlamInputFrame>& frames, const SlamRuntime
         result.finalKeyframeTailDistanceM = std::sqrt(dx * dx + dy * dy + dz * dz);
         result.finalKeyframeTailZM = dz;
 
-        struct PoseCorrection {
-            int64_t timestampNs = 0;
-            Eigen::Quaterniond rotation = Eigen::Quaterniond::Identity();
-            Eigen::Vector3d translation = Eigen::Vector3d::Zero();
-        };
-        const auto poseTransform = [](const SlamPose& pose) {
-            Eigen::Isometry3d transform = Eigen::Isometry3d::Identity();
-            Eigen::Quaterniond quaternion(pose.qw, pose.qx, pose.qy, pose.qz);
-            quaternion.normalize();
-            transform.linear() = quaternion.toRotationMatrix();
-            transform.translation() = Eigen::Vector3d(pose.tx, pose.ty, pose.tz);
-            return transform;
-        };
-
-        QVector<QVector<PoseCorrection>> correctionsByEpoch;
         int frameIndex = 0;
         for (const SlamTrajectoryPoint& optimizedPoint : finalOutput.optimizedTrajectory) {
             while (frameIndex + 1 < framePoses.size() &&
@@ -398,47 +455,17 @@ ReplaySummary runFrames(const QVector<SlamInputFrame>& frames, const SlamRuntime
                 qint64(std::abs(framePoses.at(frameIndex).timestampNs -
                                 optimizedPoint.pose.timestampNs) /
                        1000000));
-            const Eigen::Isometry3d correction =
-                poseTransform(optimizedPoint.pose) * poseTransform(framePoses.at(frameIndex)).inverse();
-            const int epoch = framePoseEpochs.at(frameIndex);
-            if (correctionsByEpoch.size() <= epoch) {
-                correctionsByEpoch.resize(epoch + 1);
-            }
-            correctionsByEpoch[epoch].push_back({optimizedPoint.pose.timestampNs,
-                                                  Eigen::Quaterniond(correction.rotation()),
-                                                  correction.translation()});
         }
 
         QVector<Eigen::Vector3d> correctedPositions;
         correctedPositions.reserve(framePoses.size());
-        for (int poseIndex = 0; poseIndex < framePoses.size(); ++poseIndex) {
-            const SlamPose& pose = framePoses.at(poseIndex);
-            const QVector<PoseCorrection>& corrections =
-                correctionsByEpoch.at(framePoseEpochs.at(poseIndex));
-            const auto upper = std::lower_bound(
-                corrections.cbegin(),
-                corrections.cend(),
-                pose.timestampNs,
-                [](const PoseCorrection& correction, int64_t timestampNs) {
-                    return correction.timestampNs < timestampNs;
-                });
-            Eigen::Quaterniond rotation;
-            Eigen::Vector3d translation;
-            if (upper == corrections.cbegin()) {
-                rotation = upper->rotation;
-                translation = upper->translation;
-            } else if (upper == corrections.cend()) {
-                rotation = corrections.back().rotation;
-                translation = corrections.back().translation;
-            } else {
-                const PoseCorrection& before = *(upper - 1);
-                const double alpha = double(pose.timestampNs - before.timestampNs) /
-                                     double(upper->timestampNs - before.timestampNs);
-                rotation = before.rotation.slerp(alpha, upper->rotation).normalized();
-                translation = before.translation * (1.0 - alpha) + upper->translation * alpha;
-            }
-            correctedPositions.push_back(
-                rotation * Eigen::Vector3d(pose.tx, pose.ty, pose.tz) + translation);
+        for (const auto& pose : std::as_const(framePoses)) {
+            SlamMapSegment segment;
+            segment.timestampNs = pose.timestampNs;
+            if (!finalOutput.keyframeCorrections.isEmpty())
+                segment.correct(finalOutput.keyframeCorrections);
+            const auto p = segment.correction.map(QVector3D(pose.tx, pose.ty, pose.tz));
+            correctedPositions.push_back(Eigen::Vector3d(p.x(), p.y(), p.z()));
         }
 
         double minZ = std::numeric_limits<double>::infinity();
@@ -592,11 +619,15 @@ void printSourceSummary(const QString& text, QTextStream& out)
 
 int runDiagnostic(const QStringList& inputPaths,
                   int maxFrames,
+                  int statsEvery,
                   double keyframeDistanceM,
                   double historyRadiusM,
                   bool sourceOnly,
                   bool lidarOnly,
+                  bool genz,
+                  const QString& configFile,
                   bool loopClosure,
+                  DynamicFilterBackend dynamicBackend,
                   bool useAppSettings,
                   bool saveMap,
                   QTextStream& out)
@@ -610,14 +641,23 @@ int runDiagnostic(const QStringList& inputPaths,
                                                        QStringLiteral("LivoxViewerQT")),
                                              QStringLiteral("slam/runtime"))
                                        : diagnosticConfigForPath(filePath);
+        if (!configFile.isEmpty())
+            config = loadSlamRuntimeConfig(QSettings(configFile, QSettings::IniFormat), QStringLiteral("slam"));
         config.publishWorldFrameCloud = false;
         config.publishDenseFrameCloud = false;
         config.publishBodyFrameCloud = false;
         config.allowPureLidar = lidarOnly;
         config.imuEnabled = !lidarOnly;
-        config.backendType = lidarOnly ? QStringLiteral("FAST_LO") : QStringLiteral("FAST_LIO");
+        if (lidarOnly) config.backendType = QStringLiteral("FAST_LO");
+        else if (genz) config.backendType = QStringLiteral("GENZ_LIO");
+        else if (config.backendType == QStringLiteral("FAST_LO")) config.backendType = QStringLiteral("FAST_LIO");
         config.loopClosureEnableFlag = loopClosure;
-        config.deterministicOfflineLoopClosure = loopClosure;
+        if (dynamicBackend != DynamicFilterBackend::Disabled) {
+            config.dynamicFilterBackend = dynamicBackend;
+            config.dynamicFilterEnabled = true;
+            config.dynamicPointRemovalEnabled = true;
+        }
+        config.deterministicOfflineLoopClosure = true;
         if (keyframeDistanceM > 0.0) {
             config.surroundingKeyframeAddingDistThreshold =
                 static_cast<float>(keyframeDistanceM);
@@ -628,6 +668,7 @@ int runDiagnostic(const QStringList& inputPaths,
         config.saveMap = saveMap;
         out << "DIAG_BEGIN path=" << filePath
             << " template=" << templateName(config.lidarTemplate)
+            << " backend=" << config.backendType
             << " detRangeM=" << config.detRangeM
             << " blindM=" << config.blindMinRangeM
             << " extrinsicT=[" << config.extrinsicT_L_I[0]
@@ -682,7 +723,7 @@ int runDiagnostic(const QStringList& inputPaths,
             continue;
         }
 
-        const ReplaySummary replay = runFrames(source.frames, config);
+        const ReplaySummary replay = runFrames(source.frames, config, statsEvery);
         if (!replay.ok) {
             allOk = false;
             out << "BACKEND_FAILED"
@@ -710,7 +751,6 @@ int runDiagnostic(const QStringList& inputPaths,
             << " denseGlobalMapPoints=" << replay.globalMapPoints
             << " keyframes=" << replay.keyframeCount
             << " loops=" << replay.loopClosureCount
-            << " optimizedMapPoints=" << replay.optimizedMapPoints
             << " finalKeyframeTailMs=" << replay.finalKeyframeTailMs
             << " finalKeyframeTailDistanceM=" << replay.finalKeyframeTailDistanceM
             << " finalKeyframeTailZM=" << replay.finalKeyframeTailZM
@@ -718,6 +758,11 @@ int runDiagnostic(const QStringList& inputPaths,
             << " correctedLast15SecZSpanM=" << replay.correctedLast15SecZSpanM
             << " correctedMaxFrameStepM=" << replay.correctedMaxFrameStepM
             << " processingMs=" << replay.processingMs
+            << " revisitCells=" << replay.revisitCells
+            << " revisitAbsZ_M[p50,p90]=[" << replay.revisitMedianM << "," << replay.revisitP90M << "]"
+            << " freeDomStatic=" << replay.freeDomPoints
+            << " frameMs[p50,p95,p99,max]=[" << replay.p50Ms << "," << replay.p95Ms
+            << "," << replay.p99Ms << "," << replay.maxMs << "]"
             << " finalizeMs=" << replay.finalizeMs
             << " stopMs=" << replay.stopMs
             << " finalPose=[" << replay.finalPose.tx << "," << replay.finalPose.ty << "," << replay.finalPose.tz << "]\n";
@@ -731,10 +776,13 @@ void printUsage(QTextStream& out)
 {
     out << "Usage:\n";
     out << "  SlamReplayTool <with_imu.pcap> <no_imu.pcap>\n";
-    out << "  SlamReplayTool --diagnose [--source-only] [--lidar-only] [--loop-closure] [--app-settings] [--save-map] [--keyframe-distance M] [--history-radius M] [--max-frames N] <pcap|bag|db3|mcap|lvx|lvx2|metadata.yaml|directory> [...]\n";
+    out << "  SlamReplayTool --test-local-map\n";
+    out << "  SlamReplayTool --diagnose [--source-only] [--lidar-only|--genz] [--loop-closure] [--mdetector|--freedom] [--app-settings|--config FILE.ini] [--save-map] [--keyframe-distance M] [--history-radius M] [--max-frames N] [--stats-every N] <pcap|bag|db3|mcap|lvx|lvx2|metadata.yaml|directory> [...]\n";
 }
 
 } // namespace
+
+int testFastLioLocalMap();
 
 int main(int argc, char* argv[])
 {
@@ -742,19 +790,34 @@ int main(int argc, char* argv[])
     QTextStream out(stdout);
     const QStringList args = app.arguments();
 
+    if (args.size() == 2 && args.at(1) == QStringLiteral("--test-local-map"))
+        return testFastLioLocalMap();
+
     if (args.size() >= 3 && args.at(1) == QStringLiteral("--diagnose")) {
         int maxFrames = 0;
+        int statsEvery = 0;
         double keyframeDistanceM = 0.0;
         double historyRadiusM = 0.0;
         bool sourceOnly = false;
         bool lidarOnly = false;
+        bool genz = false;
+        QString configFile;
         bool loopClosure = false;
+        DynamicFilterBackend dynamicBackend = DynamicFilterBackend::Disabled;
         bool useAppSettings = false;
         bool saveMap = false;
         QStringList inputPaths;
         for (int i = 2; i < args.size(); ++i) {
             if (args.at(i) == QStringLiteral("--source-only")) {
                 sourceOnly = true;
+                continue;
+            }
+            if (args.at(i) == QStringLiteral("--genz")) {
+                genz = true;
+                continue;
+            }
+            if (args.at(i) == QStringLiteral("--config") && i + 1 < args.size()) {
+                configFile = args.at(++i);
                 continue;
             }
             if (args.at(i) == QStringLiteral("--lidar-only")) {
@@ -765,12 +828,24 @@ int main(int argc, char* argv[])
                 loopClosure = true;
                 continue;
             }
+            if (args.at(i) == QStringLiteral("--mdetector") || args.at(i) == QStringLiteral("--freedom")) {
+                dynamicBackend = args.at(i) == QStringLiteral("--mdetector")
+                    ? DynamicFilterBackend::MDetector : DynamicFilterBackend::FreeDOM;
+                continue;
+            }
             if (args.at(i) == QStringLiteral("--app-settings")) {
                 useAppSettings = true;
                 continue;
             }
             if (args.at(i) == QStringLiteral("--save-map")) {
                 saveMap = true;
+                continue;
+            }
+            if (args.at(i) == QStringLiteral("--stats-every")) {
+                if (++i == args.size() || (statsEvery = args.at(i).toInt()) <= 0) {
+                    printUsage(out);
+                    return 2;
+                }
                 continue;
             }
             if (args.at(i) == QStringLiteral("--max-frames") && i + 1 < args.size()) {
@@ -787,17 +862,21 @@ int main(int argc, char* argv[])
             }
             inputPaths.push_back(args.at(i));
         }
-        if (inputPaths.isEmpty()) {
+        if (inputPaths.isEmpty() || (genz && lidarOnly) || (useAppSettings && !configFile.isEmpty())) {
             printUsage(out);
             return 2;
         }
         return runDiagnostic(inputPaths,
                              maxFrames,
+                             statsEvery,
                              keyframeDistanceM,
                              historyRadiusM,
                              sourceOnly,
                              lidarOnly,
+                             genz,
+                             configFile,
                              loopClosure,
+                             dynamicBackend,
                              useAppSettings,
                              saveMap,
                              out);

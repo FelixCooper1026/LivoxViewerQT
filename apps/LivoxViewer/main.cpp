@@ -11,6 +11,13 @@
 #include <windows.h>
 #include <string>
 
+// Hybrid laptops can route this process to the discrete GPU. The user's
+// Windows graphics preference still takes precedence.
+extern "C" {
+__declspec(dllexport) DWORD NvOptimusEnablement = 1;
+__declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
+}
+
 namespace {
 
 void addNpcapDllDirectory()
@@ -31,6 +38,9 @@ int main(int argc, char *argv[])
 {
 #ifdef _WIN32
     addNpcapDllDirectory();
+    // The renderer needs desktop OpenGL 3.3. Qt can otherwise select its 3.0
+    // software rasterizer when the monitor is off on a hybrid GPU system.
+    QApplication::setAttribute(Qt::AA_UseDesktopOpenGL);
 #endif
 
     QApplication::setAttribute(Qt::AA_ShareOpenGLContexts);

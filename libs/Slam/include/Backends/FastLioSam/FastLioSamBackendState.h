@@ -4,11 +4,12 @@
 #include <omp.h>
 
 #include "Backends/FastLioSam/FastLioSamTypes.h"
+#include "Backends/GenZLio/GenZOdometry.h"
 #include "Core/SlamRuntimeConfig.h"
 #include "Core/SlamTypes.h"
 #include "DynamicFilterController.h"
 #include "IMU_Processing.hpp"
-#include "ikd-Tree/ikd_Tree.h"
+#include "Backends/FastLio/FastLioLocalMap.h"
 #include "use-ikfom.hpp"
 
 #include <gtsam/geometry/Pose3.h>
@@ -36,36 +37,31 @@
 struct FastLioSamBackendState {
     FastLioSamBackendState();
 
-    std::vector<PointCloudXYZI::Ptr> cornerCloudKeyFrames;
     std::vector<PointCloudXYZI::Ptr> surfCloudKeyFrames;
 
     pcl::PointCloud<PointType>::Ptr cloudKeyPoses3D;
     pcl::PointCloud<PointTypePose>::Ptr cloudKeyPoses6D;
     pcl::PointCloud<PointType>::Ptr copyCloudKeyPoses3D;
     pcl::PointCloud<PointTypePose>::Ptr copyCloudKeyPoses6D;
-    pcl::PointCloud<PointTypePose>::Ptr fastlioUnoptimizedCloudKeyPoses6D;
 
     gtsam::NonlinearFactorGraph gtSAMgraph;
     gtsam::Values initialEstimate;
-    gtsam::Values optimizedEstimate;
     std::unique_ptr<gtsam::ISAM2> isam;
     gtsam::Values isamCurrentEstimate;
 
     bool aLoopIsClosed = false;
-    bool potentialLoopFlag = false;
     std::map<int, int> loopIndexContainer;
     std::vector<std::pair<int, int>> loopIndexQueue;
     std::vector<gtsam::Pose3> loopPoseQueue;
-    std::vector<gtsam::noiseModel::Diagonal::shared_ptr> loopNoiseQueue;
+    std::vector<gtsam::SharedNoiseModel> loopNoiseQueue;
+    gtsam::Pose3 mapFromOdom;
+    std::vector<gtsam::Pose3> odomPoses;
+    std::vector<Eigen::Isometry3d> keyframeExtrinsics;
 
-    pcl::KdTreeFLANN<PointType>::Ptr kdtreeHistoryKeyPoses;
-    pcl::KdTreeFLANN<PointType>::Ptr kdtreeSurroundingKeyPoses;
     pcl::VoxelGrid<PointType> downSizeFilterICP;
-    pcl::VoxelGrid<PointType> downSizeFilterSurroundingKeyPoses;
 
-    float transformTobeMapped[6] = {};
+    gtsam::Pose3 currentOdom;
     bool reconstructKdTree = false;
-    int updateKdtreeCount = 0;
 
     std::mutex poseMutex;
     std::mutex loopInfoMutex;
@@ -82,6 +78,7 @@ struct FastLioAlgorithmState {
     explicit FastLioAlgorithmState(const SlamRuntimeConfig& runtimeConfig);
 
     SlamRuntimeConfig config;
+    std::unique_ptr<GenZOdometry> genz;
     FastLioSamBackendState sam;
     double filterSizeSurf = 0.5;
     double filterSizeMap = 0.5;
@@ -119,7 +116,7 @@ struct FastLioAlgorithmState {
     PointCloudXYZI::Ptr corrNormvect;
     pcl::VoxelGrid<PointType> downSizeFilterSurf;
     pcl::VoxelGrid<PointType> downSizeFilterMap;
-    KD_TREE<PointType> ikdtree;
+    std::unique_ptr<FastLioLocalMap> localMap;
 
     V3F xAxisPointBody;
     V3F xAxisPointWorld;
@@ -131,22 +128,19 @@ struct FastLioAlgorithmState {
     MeasureGroup measures;
     esekfom::esekf<state_ikfom, 12, input_ikfom> kf;
     state_ikfom statePoint;
-    BoxPointType localMapPoints;
-    std::vector<BoxPointType> cubNeedRemove;
+    FastLioMapBounds localMapPoints;
     std::vector<PointVector> nearestPoints;
     std::vector<char> pointSelectedSurf;
     std::vector<float> resLast;
     std::unique_ptr<ImuProcess> imuProcessor;
-    std::unique_ptr<DynamicFilterController> dynamicFilterController;
+    std::shared_ptr<DynamicFilterController> dynamicFilterController;
     std::int64_t lastDynamicFilterTimestampNs = 0;
     std::uint64_t emittedFreeDomDebugSnapshotVersion = 0;
     std::uint64_t emittedFreeDomMapSnapshotVersion = 0;
 
     QVector<SlamTrajectoryPoint> optimizedPath;
     QVector<SlamTrajectoryPoint> pendingOptimizedTrajectory;
-    QVector<SlamPoint> pendingOptimizedGlobalMapPoints;
     bool optimizedTrajectoryResetPending = false;
-    bool optimizedGlobalMapResetPending = false;
 
     static void hShareModel(state_ikfom& s, esekfom::dyn_share_datastruct<double>& ekfomData);
 };

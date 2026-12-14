@@ -51,7 +51,8 @@ void updateIsamWithQueuedFactors(FastLioAlgorithmState& state)
     }
     sam.gtSAMgraph.resize(0);
     sam.initialEstimate.clear();
-    sam.isamCurrentEstimate = sam.isam->calculateBestEstimate();
+    if (sam.aLoopIsClosed)
+        sam.isamCurrentEstimate = sam.isam->calculateBestEstimate();
 }
 
 } // namespace
@@ -60,13 +61,10 @@ FastLioSamBackendState::FastLioSamBackendState()
     : cloudKeyPoses3D(new pcl::PointCloud<PointType>()),
       cloudKeyPoses6D(new pcl::PointCloud<PointTypePose>()),
       copyCloudKeyPoses3D(new pcl::PointCloud<PointType>()),
-      copyCloudKeyPoses6D(new pcl::PointCloud<PointTypePose>()),
-      fastlioUnoptimizedCloudKeyPoses6D(new pcl::PointCloud<PointTypePose>()),
-      kdtreeHistoryKeyPoses(new pcl::KdTreeFLANN<PointType>()),
-      kdtreeSurroundingKeyPoses(new pcl::KdTreeFLANN<PointType>())
+      copyCloudKeyPoses6D(new pcl::PointCloud<PointTypePose>())
 {
     gtsam::ISAM2Params parameters;
-    parameters.relinearizeThreshold = 0.01;
+    parameters.relinearizeThreshold = 0.001;
     parameters.relinearizeSkip = 1;
     isam = std::make_unique<gtsam::ISAM2>(parameters);
 }
@@ -78,22 +76,25 @@ gtsam::Pose3 pclPointTogtsamPose3(const PointTypePose& point)
         gtsam::Point3(double(point.x), double(point.y), double(point.z)));
 }
 
-gtsam::Pose3 trans2gtsamPose(const float transform[6])
+SlamPose mapCorrection(const gtsam::Pose3& transform, int64_t timestampNs)
 {
-    return gtsam::Pose3(
-        gtsam::Rot3::RzRyRx(transform[0], transform[1], transform[2]),
-        gtsam::Point3(transform[3], transform[4], transform[5]));
+    SlamPose pose;
+    pose.timestampNs = timestampNs;
+    pose.tx = transform.x();
+    pose.ty = transform.y();
+    pose.tz = transform.z();
+    const auto q = transform.rotation().toQuaternion();
+    pose.qx = q.x();
+    pose.qy = q.y();
+    pose.qz = q.z();
+    pose.qw = q.w();
+    return pose;
 }
 
 void getCurPose(FastLioAlgorithmState& state)
 {
-    const Eigen::Vector3d eulerAngle = state.statePoint.rot.matrix().eulerAngles(2, 1, 0);
-    state.sam.transformTobeMapped[0] = static_cast<float>(eulerAngle(2));
-    state.sam.transformTobeMapped[1] = static_cast<float>(eulerAngle(1));
-    state.sam.transformTobeMapped[2] = static_cast<float>(eulerAngle(0));
-    state.sam.transformTobeMapped[3] = static_cast<float>(state.statePoint.pos(0));
-    state.sam.transformTobeMapped[4] = static_cast<float>(state.statePoint.pos(1));
-    state.sam.transformTobeMapped[5] = static_cast<float>(state.statePoint.pos(2));
+    state.sam.currentOdom = gtsam::Pose3(gtsam::Rot3(state.statePoint.rot.toRotationMatrix()),
+                                         gtsam::Point3(state.statePoint.pos));
 }
 
 bool saveFrame(FastLioAlgorithmState& state)
@@ -103,19 +104,9 @@ bool saveFrame(FastLioAlgorithmState& state)
         return true;
     }
 
-    const Eigen::Affine3f transStart = pclPointToAffine3f(sam.cloudKeyPoses6D->back());
-    const Eigen::Affine3f transFinal = trans2Affine3f(sam.transformTobeMapped);
-    const Eigen::Affine3f transBetween = transStart.inverse() * transFinal;
-
-    float x, y, z, roll, pitch, yaw;
-    pcl::getTranslationAndEulerAngles(transBetween, x, y, z, roll, pitch, yaw);
-    if (std::abs(roll) < state.config.surroundingKeyframeAddingAngleThreshold &&
-        std::abs(pitch) < state.config.surroundingKeyframeAddingAngleThreshold &&
-        std::abs(yaw) < state.config.surroundingKeyframeAddingAngleThreshold &&
-        std::sqrt(x * x + y * y + z * z) < state.config.surroundingKeyframeAddingDistThreshold) {
-        return false;
-    }
-    return true;
+    const auto delta = sam.odomPoses.back().between(sam.currentOdom);
+    return delta.translation().norm() >= state.config.surroundingKeyframeAddingDistThreshold ||
+           gtsam::Rot3::Logmap(delta.rotation()).norm() >= state.config.surroundingKeyframeAddingAngleThreshold;
 }
 
 void addOdomFactor(FastLioAlgorithmState& state)
@@ -125,19 +116,19 @@ void addOdomFactor(FastLioAlgorithmState& state)
         auto priorNoise = gtsam::noiseModel::Diagonal::Variances(
             (gtsam::Vector(6) << 1e-12, 1e-12, 1e-12, 1e-12, 1e-12, 1e-12).finished());
         sam.gtSAMgraph.add(gtsam::PriorFactor<gtsam::Pose3>(
-            0, trans2gtsamPose(sam.transformTobeMapped), priorNoise));
-        sam.initialEstimate.insert(0, trans2gtsamPose(sam.transformTobeMapped));
+            0, sam.currentOdom, priorNoise));
+        sam.initialEstimate.insert(0, sam.currentOdom);
         return;
     }
 
     auto odometryNoise = gtsam::noiseModel::Diagonal::Variances(
         (gtsam::Vector(6) << 1e-6, 1e-6, 1e-6, 1e-4, 1e-4, 1e-4).finished());
-    const gtsam::Pose3 poseFrom = pclPointTogtsamPose3(sam.cloudKeyPoses6D->back());
-    const gtsam::Pose3 poseTo = trans2gtsamPose(sam.transformTobeMapped);
+    const auto& poseFrom = sam.odomPoses.back();
+    const gtsam::Pose3 poseTo = sam.currentOdom;
     const std::size_t currentIndex = sam.cloudKeyPoses3D->size();
     sam.gtSAMgraph.add(gtsam::BetweenFactor<gtsam::Pose3>(
         currentIndex - 1, currentIndex, poseFrom.between(poseTo), odometryNoise));
-    sam.initialEstimate.insert(currentIndex, poseTo);
+    sam.initialEstimate.insert(currentIndex, sam.mapFromOdom.compose(poseTo));
 }
 
 void addLoopFactor(FastLioAlgorithmState& state)
@@ -178,8 +169,8 @@ void saveCurrentFrameAndFactor(FastLioAlgorithmState& state)
     addLoopFactor(state);
     updateIsamWithQueuedFactors(state);
 
-    const gtsam::Pose3 latestEstimate = sam.isamCurrentEstimate.at<gtsam::Pose3>(
-        sam.isamCurrentEstimate.size() - 1);
+    const auto latestEstimate = sam.isam->calculateEstimate<gtsam::Pose3>(sam.odomPoses.size());
+    sam.odomPoses.push_back(sam.currentOdom);
     PointType thisPose3D;
     thisPose3D.x = static_cast<float>(latestEstimate.translation().x());
     thisPose3D.y = static_cast<float>(latestEstimate.translation().y());
@@ -196,14 +187,6 @@ void saveCurrentFrameAndFactor(FastLioAlgorithmState& state)
     thisPose6D.yaw = static_cast<float>(latestEstimate.rotation().yaw());
     thisPose6D.time = state.measures.lidar_end_time;
 
-    state_ikfom stateUpdated = state.kf.get_x();
-    stateUpdated.pos = Eigen::Vector3d(latestEstimate.translation().x(),
-                                       latestEstimate.translation().y(),
-                                       latestEstimate.translation().z());
-    stateUpdated.rot = eulerToQuat(thisPose6D.roll, thisPose6D.pitch, thisPose6D.yaw);
-    state.statePoint = stateUpdated;
-    state.kf.change_x(stateUpdated);
-
     PointCloudXYZI::Ptr thisSurfKeyFrame(new PointCloudXYZI());
     pcl::VoxelGrid<PointType> keyframeFilter;
     keyframeFilter.setLeafSize(state.config.mappingSurfLeafSize,
@@ -216,6 +199,10 @@ void saveCurrentFrameAndFactor(FastLioAlgorithmState& state)
         sam.cloudKeyPoses3D->push_back(thisPose3D);
         sam.cloudKeyPoses6D->push_back(thisPose6D);
         sam.surfCloudKeyFrames.push_back(thisSurfKeyFrame);
+        Eigen::Isometry3d extrinsic = Eigen::Isometry3d::Identity();
+        extrinsic.linear() = state.statePoint.offset_R_L_I.toRotationMatrix();
+        extrinsic.translation() = state.statePoint.offset_T_L_I;
+        sam.keyframeExtrinsics.push_back(extrinsic);
     }
 
     updateOptimizedPath(state, thisPose6D);
@@ -226,6 +213,9 @@ void saveCurrentFrameAndFactor(FastLioAlgorithmState& state)
 void saveKeyFramesAndFactor(FastLioAlgorithmState& state)
 {
     if (!saveFrame(state)) {
+        // The online loop worker can finish while the sensor is stationary.
+        if (!state.config.deterministicOfflineLoopClosure)
+            flushPendingLoopFactors(state);
         return;
     }
     saveCurrentFrameAndFactor(state);
@@ -248,14 +238,9 @@ void correctPoses(FastLioAlgorithmState& state)
     }
 
     const bool publishOptimization = !state.config.deterministicOfflineLoopClosure;
-    const gtsam::Pose3 latestPoseBeforeOptimization =
-        pclPointTogtsamPose3(sam.cloudKeyPoses6D->back());
-    const gtsam::Pose3 currentPoseBeforeOptimization = trans2gtsamPose(sam.transformTobeMapped);
     state.optimizedPath.clear();
     state.pendingOptimizedTrajectory.clear();
     state.optimizedTrajectoryResetPending = publishOptimization;
-    state.pendingOptimizedGlobalMapPoints.clear();
-    state.optimizedGlobalMapResetPending = publishOptimization;
 
     const int numPoses = static_cast<int>(sam.isamCurrentEstimate.size());
     {
@@ -282,31 +267,12 @@ void correctPoses(FastLioAlgorithmState& state)
 
     const gtsam::Pose3 latestPose =
         sam.isamCurrentEstimate.at<gtsam::Pose3>(sam.isamCurrentEstimate.size() - 1);
-    const gtsam::Pose3 correctedCurrentPose =
-        latestPose.compose(latestPoseBeforeOptimization.inverse()).compose(
-            currentPoseBeforeOptimization);
-    state_ikfom stateUpdated = state.kf.get_x();
-    stateUpdated.pos = Eigen::Vector3d(correctedCurrentPose.translation().x(),
-                                       correctedCurrentPose.translation().y(),
-                                       correctedCurrentPose.translation().z());
-    stateUpdated.rot = eulerToQuat(
-        static_cast<float>(correctedCurrentPose.rotation().roll()),
-        static_cast<float>(correctedCurrentPose.rotation().pitch()),
-        static_cast<float>(correctedCurrentPose.rotation().yaw()));
-    state.statePoint = stateUpdated;
-    state.kf.change_x(stateUpdated);
-    state.eulerCur = SO3ToEuler(state.statePoint.rot);
-    state.posLid = state.statePoint.pos + state.statePoint.rot * state.statePoint.offset_T_L_I;
+    // Keep both estimators, IMU prediction and detection history in continuous odometry.
+    // Graph corrections affect published poses, never the filter's local coordinate frame.
+    sam.mapFromOdom = latestPose.compose(sam.odomPoses.back().inverse());
     ++state.poseCorrectionEpoch;
-
-    if (!publishOptimization) {
-        state.pendingOptimizedTrajectory.clear();
-        state.pendingOptimizedGlobalMapPoints.clear();
-    }
-
-    if (!state.finalizing) {
+    if (!state.finalizing && sam.reconstructKdTree && !state.genz)
         reconstructIKdTree(state);
-    }
     sam.aLoopIsClosed = false;
 }
 
@@ -334,12 +300,15 @@ void appendFastLioSamOutput(FastLioAlgorithmState& state, SlamOutput* output)
     state.optimizedTrajectoryResetPending = false;
     state.pendingOptimizedTrajectory.clear();
 
-    output->optimizedGlobalMapReset = state.optimizedGlobalMapResetPending;
-    output->optimizedGlobalMapPoints = state.optimizedGlobalMapResetPending
-        ? buildOptimizedGlobalMap(state)
-        : state.pendingOptimizedGlobalMapPoints;
-    state.optimizedGlobalMapResetPending = false;
-    state.pendingOptimizedGlobalMapPoints.clear();
+    output->keyframeCorrections.clear();
+    if (output->optimizedTrajectoryReset && state.poseCorrectionEpoch > 0) {
+        output->keyframeCorrections.reserve(state.sam.odomPoses.size());
+        for (size_t i = 0; i < state.sam.odomPoses.size(); ++i) {
+            const auto& node = state.sam.cloudKeyPoses6D->points[i];
+            const auto correction = pclPointTogtsamPose3(node).compose(state.sam.odomPoses[i].inverse());
+            output->keyframeCorrections.push_back(mapCorrection(correction, int64_t(std::llround(node.time * 1e9))));
+        }
+    }
 
     output->keyframeCount = static_cast<int>(state.sam.cloudKeyPoses3D->size());
     {

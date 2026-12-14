@@ -6,6 +6,7 @@
 bool DynamicFilterController::configure(const DynamicFilterRuntimeConfig& config,
                                         std::string* error)
 {
+    finalMap_.reset();
     config_ = config;
     backend_ = config.backend;
     switch(backend_)
@@ -27,8 +28,24 @@ bool DynamicFilterController::configure(const DynamicFilterRuntimeConfig& config
 
 void DynamicFilterController::reset()
 {
+    std::lock_guard<std::mutex> lock(mapMutex_);
     if(filter_)
         filter_->reset();
+}
+
+std::shared_ptr<const FreeDomMapSnapshot> DynamicFilterController::freeDomSnapshot(bool finalize)
+{
+    std::lock_guard<std::mutex> lock(mapMutex_);
+    if (finalMap_) return finalMap_;
+    auto map = std::make_shared<FreeDomMapSnapshot>(
+        static_cast<const FreeDomDynamicPointFilter&>(*filter_).snapshot());
+    if (finalize) {
+        // Release the voxel blocks on the mapping worker. A queued export can still
+        // read this immutable snapshot while the UI processes the last few frames.
+        finalMap_ = map;
+        filter_.reset();
+    }
+    return map;
 }
 
 bool DynamicFilterController::processFrame(const DynamicFilterFrame& frame,
@@ -40,6 +57,10 @@ bool DynamicFilterController::processFrame(const DynamicFilterFrame& frame,
         if(error)
             *error = "Dynamic filter received a null frame cloud or result.";
         return false;
+    }
+    if (backend_ == DynamicFilterBackend::FreeDOM) {
+        std::lock_guard<std::mutex> lock(mapMutex_);
+        return filter_->processFrame(frame, result, error);
     }
     if(filter_)
         return filter_->processFrame(frame, result, error);

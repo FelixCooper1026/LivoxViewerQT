@@ -41,7 +41,8 @@ namespace {
 
 constexpr int64_t kSlamWorldHistoryRetentionNs = int64_t{600000} * int64_t{1000000};
 constexpr std::chrono::milliseconds kOdometryPublishPeriod(5);
-constexpr qint64 kFastReplayUiPublishIntervalMs = 100;
+constexpr qint64 kFastReplayRenderIntervalMs = 16;
+constexpr qint64 kFastReplayProgressIntervalMs = 100;
 constexpr int kStreamingProgressMaximum = 1000;
 
 bool isLidarOnlyConfig(const SlamRuntimeConfig& config)
@@ -51,7 +52,7 @@ bool isLidarOnlyConfig(const SlamRuntimeConfig& config)
 
 QString slamBackendDisplayName(const SlamRuntimeConfig& config)
 {
-    return isLidarOnlyConfig(config) ? QStringLiteral("FAST_LO") : QStringLiteral("FAST_LIO");
+    return config.backendType == QStringLiteral("GENZ_LIO") ? QStringLiteral("GenZ-LIO") : config.backendType;
 }
 
 class HighRateOdometryPredictor {
@@ -223,26 +224,12 @@ PointCloudPoint toPointCloudPoint(const SlamPoint& point)
     return result;
 }
 
-Eigen::Isometry3d slamPoseTransform(const SlamPose& pose)
+QVector<PointCloudPoint> displayPoints(const QVector<SlamPoint>& source)
 {
-    Eigen::Isometry3d transform = Eigen::Isometry3d::Identity();
-    transform.linear() = Eigen::Quaterniond(pose.qw, pose.qx, pose.qy, pose.qz)
-                             .normalized()
-                             .toRotationMatrix();
-    transform.translation() = Eigen::Vector3d(pose.tx, pose.ty, pose.tz);
-    return transform;
-}
-
-void setSlamPoseTransform(SlamPose& pose, const Eigen::Isometry3d& transform)
-{
-    const Eigen::Quaterniond rotation(transform.rotation());
-    pose.tx = transform.translation().x();
-    pose.ty = transform.translation().y();
-    pose.tz = transform.translation().z();
-    pose.qx = rotation.x();
-    pose.qy = rotation.y();
-    pose.qz = rotation.z();
-    pose.qw = rotation.w();
+    QVector<PointCloudPoint> points;
+    points.reserve(source.size());
+    for (const auto& p : source) points.push_back(toPointCloudPoint(p));
+    return points;
 }
 
 qint64 replayTargetMs(int64_t firstFrameStartNs, int64_t frameStartNs)
@@ -389,7 +376,7 @@ QString liveInputWaitingMessage(const LiveLidarSlamSourceStats& stats)
         return QStringLiteral("未收到实时点云数据。请确认设备正在输出点云，且数据回调已进入 SLAM 输入源。");
     }
     if (stats.imuPacketCount == 0) {
-        return QStringLiteral("已收到实时点云，但未收到 IMU 数据。FAST_LIO 需要连续 IMU 覆盖当前帧。");
+        return QStringLiteral("已收到实时点云，当前里程计需要连续 IMU 数据覆盖当前帧。");
     }
     if (stats.inputFrameCount == 0) {
         return QStringLiteral("实时 SLAM 暖机中，正在等待 IMU 覆盖点云帧。");
@@ -419,7 +406,7 @@ QString skippedLiveFrameMessage(const SlamInputFrame& frame, const LiveLidarSlam
         return stats.message;
     }
     if (!frame.hasPointOffsetTime) {
-        return QStringLiteral("实时点云帧缺少可用点内 offset 时间，无法执行 FAST_LIO 去畸变。");
+        return QStringLiteral("实时点云帧缺少逐点时间偏移，无法执行去畸变。");
     }
     if (!frame.hasCompleteImuCoverage) {
         return frame.imuSamples.isEmpty()
@@ -634,8 +621,7 @@ void LivoxViewerWindow::syncSlamTemplateControl()
     }
     if (slamControlModeCombo) {
         QSignalBlocker blocker(slamControlModeCombo);
-        slamControlModeCombo->setCurrentIndex(
-            slamRuntimeConfig.allowPureLidar && !slamRuntimeConfig.imuEnabled ? 1 : 0);
+        slamControlModeCombo->setCurrentIndex(slamControlModeCombo->findData(slamRuntimeConfig.backendType));
     }
 }
 
@@ -676,8 +662,9 @@ void LivoxViewerWindow::handleSlamModeControlChanged(int index)
         return;
     }
 
-    const bool lidarOnly = slamControlModeCombo->itemData(index).toInt() == 1;
-    if (lidarOnly == (slamRuntimeConfig.allowPureLidar && !slamRuntimeConfig.imuEnabled)) {
+    const QString backend = slamControlModeCombo->itemData(index).toString();
+    const bool lidarOnly = backend == QStringLiteral("FAST_LO");
+    if (backend == slamRuntimeConfig.backendType) {
         return;
     }
 
@@ -689,14 +676,12 @@ void LivoxViewerWindow::handleSlamModeControlChanged(int index)
 
     slamRuntimeConfig.allowPureLidar = lidarOnly;
     slamRuntimeConfig.imuEnabled = !lidarOnly;
-    slamRuntimeConfig.backendType = lidarOnly ? QStringLiteral("FAST_LO") : QStringLiteral("FAST_LIO");
+    slamRuntimeConfig.backendType = backend;
     QSettings settings(QStringLiteral("Livox"), QStringLiteral("LivoxViewerQT"));
     saveSlamRuntimeConfig(settings, slamRuntimeConfig, QStringLiteral("slam/runtime"));
     syncSlamTemplateControl();
     updateSlamControlBarUi();
-    logMessage(lidarOnly
-        ? QStringLiteral("[SLAM] 已切换为 LO 模式。")
-        : QStringLiteral("[SLAM] 已切换为 LIO 模式。"));
+    logMessage(QStringLiteral("[SLAM] 已切换为 %1。").arg(slamControlModeCombo->currentText()));
 }
 
 bool LivoxViewerWindow::loadOfflineSlamSource()
@@ -1175,13 +1160,12 @@ void LivoxViewerWindow::startSlamProcessing()
         auto postOutput = [this](SlamOutput output) {
             QMetaObject::invokeMethod(this, [this, output = std::move(output)]() mutable {
                 submitSlamOutputForUi(output);
-                updateSlamControlBarUi();
+                if (!output.odometryOnly) updateSlamControlBarUi();
             }, Qt::QueuedConnection);
         };
         auto postOutputBatch = [this](QVector<SlamOutput> outputs) {
             QMetaObject::invokeMethod(this, [this, outputs = std::move(outputs)]() mutable {
                 submitSlamOutputsForUi(outputs);
-                updateSlamControlBarUi();
             }, Qt::QueuedConnection);
         };
         auto postLog = [this](QString message) {
@@ -1314,6 +1298,7 @@ void LivoxViewerWindow::startSlamProcessing()
         int64_t firstReplayFrameEndNs = 0;
         int64_t lastVisitedFrameStartNs = 0;
         qint64 pausedReplayMs = 0;
+        std::deque<qint64> completionTimes;
         QElapsedTimer replayClock;
         SlamOutput lastOutput;
         bool hasLastOutput = false;
@@ -1333,7 +1318,7 @@ void LivoxViewerWindow::startSlamProcessing()
                                      &pendingFastOutputs](SlamOutput output, bool force) {
             if (replayMode == SlamReplayMode::Fast) {
                 pendingFastOutputs.push_back(std::move(output));
-                if (!force && fastOutputPublishClock.elapsed() < kFastReplayUiPublishIntervalMs) {
+                if (!force && fastOutputPublishClock.elapsed() < kFastReplayRenderIntervalMs) {
                     return;
                 }
                 postOutputBatch(std::move(pendingFastOutputs));
@@ -1356,7 +1341,7 @@ void LivoxViewerWindow::startSlamProcessing()
                                        &streamingProgressValue](uint64_t elapsedFrameNs, bool force) {
             if (replayMode == SlamReplayMode::Fast &&
                 !force &&
-                fastProgressPublishClock.elapsed() < kFastReplayUiPublishIntervalMs) {
+                fastProgressPublishClock.elapsed() < kFastReplayProgressIntervalMs) {
                 return;
             }
             postProgress(streamingSource ? streamingProgressValue : progressFrames,
@@ -1433,6 +1418,8 @@ void LivoxViewerWindow::startSlamProcessing()
                              &config,
                              replayMode,
                              &elapsed,
+                             &pausedReplayMs,
+                             &completionTimes,
                              &processedFrames,
                              &droppedFrames,
                              &hasFirstFrameStart,
@@ -1465,7 +1452,7 @@ void LivoxViewerWindow::startSlamProcessing()
                 firstReplayFrameEndNs = lastFrameEndNs;
                 replayClock.start();
             }
-            if (!isLidarOnlyConfig(config)) {
+            if (replayMode == SlamReplayMode::Timed && !isLidarOnlyConfig(config)) {
                 offlineOdometryPredictor.appendSamples(frame.imuSamples);
             }
             if (replayMode == SlamReplayMode::Timed &&
@@ -1487,15 +1474,21 @@ void LivoxViewerWindow::startSlamProcessing()
             error.clear();
             const bool accepted = backend.processFrame(frame, &output, &error);
             ++processedFrames;
-            const double elapsedSec = qMax(0.001, double(elapsed.elapsed()) / 1000.0);
-            output.inputFps = double(processedFrames) / elapsedSec;
+            // Keep one completed frame just before the one-second window so
+            // slow frames count too. Exclude user pauses from both rates.
+            const qint64 now = elapsed.nsecsElapsed() - pausedReplayMs * 1000000;
+            completionTimes.push_back(now);
+            while (completionTimes.size() > 2 && completionTimes[1] <= now - 1000000000)
+                completionTimes.pop_front();
+            if (completionTimes.size() > 1 && now > completionTimes.front())
+                output.inputFps = 1.0e9 * double(completionTimes.size() - 1) / double(now - completionTimes.front());
             output.droppedFrameCount = droppedFrames;
             if (!error.isEmpty() && output.message.isEmpty()) {
                 output.message = error;
             }
             lastOutput = output;
             hasLastOutput = true;
-            if (!isLidarOnlyConfig(config)) {
+            if (replayMode == SlamReplayMode::Timed && !isLidarOnlyConfig(config)) {
                 const FastLioPredictionState correction = backend.predictionState(frame.frameEndNs);
                 if (correction.valid) {
                     offlineOdometryPredictor.applyCorrection(correction);
@@ -1564,9 +1557,9 @@ void LivoxViewerWindow::startSlamProcessing()
             QMetaObject::invokeMethod(this, [this]() {
                 slamFinalLoopClosureActive = true;
                 slamProgressIndeterminate = true;
-                slamProgressTimeText = QStringLiteral("正在执行最终回环优化并重建全局地图…");
+                slamProgressTimeText = QStringLiteral("正在优化回环并更新轨迹和地图…");
                 postSlamStatus(SlamStatusCode::Running,
-                               QStringLiteral("正在执行最终回环优化并重建全局地图…"));
+                               QStringLiteral("正在优化回环并更新轨迹和地图…"));
                 updateSlamControlBarUi();
             }, Qt::QueuedConnection);
         }
@@ -1594,10 +1587,8 @@ void LivoxViewerWindow::startSlamProcessing()
             : (cancelled ? QStringLiteral("SLAM 已停止。")
                          : QStringLiteral("%1 SLAM 已完成。").arg(sourceDisplayName)));
         finalOutput.droppedFrameCount = droppedFrames;
-        if (processedFrames > 0) {
-            const double elapsedSec = qMax(0.001, double(elapsed.elapsed()) / 1000.0);
-            finalOutput.inputFps = double(processedFrames) / elapsedSec;
-        }
+        if (!completionTimes.empty() && completionTimes.back() > 0)
+            finalOutput.inputFps = 1.0e9 * double(processedFrames) / double(completionTimes.back());
         finalOutput.newTrajectoryPoints.clear();
         finalOutput.newGlobalMapPoints.clear();
         finalOutput.publishedWorldFramePoints.clear();
@@ -1736,14 +1727,16 @@ void LivoxViewerWindow::appendSlamWorldFramePoints(const SlamOutput& output, boo
         return;
     }
 
-    if (output.optimizedTrajectoryReset && !output.optimizedTrajectory.isEmpty()) {
-        correctSlamWorldPointSegments(output.optimizedTrajectory);
-        slamWorldDisplayedSegmentStart = 0;
-        slamWorldDisplayedSegmentEnd = 0;
-        slamPointCloudView->clearPointCloudSegments();
-        if (refreshDisplay && slamWorldFrameVisible) {
-            refreshSlamWorldPointCloud();
+    if (!output.keyframeCorrections.isEmpty()) {
+        QVector<QMatrix4x4> transforms;
+        transforms.reserve(slamWorldDisplayedSegmentEnd - slamWorldDisplayedSegmentStart);
+        for (int i = 0; i < slamWorldPointSegments.size(); ++i) {
+            auto& segment = slamWorldPointSegments[i];
+            segment.correct(output.keyframeCorrections);
+            if (i >= slamWorldDisplayedSegmentStart && i < slamWorldDisplayedSegmentEnd)
+                transforms.push_back(segment.correction);
         }
+        slamPointCloudView->setPointCloudSegmentTransforms(transforms);
     }
 
     if (output.publishedWorldFramePoints.isEmpty()) {
@@ -1752,17 +1745,13 @@ void LivoxViewerWindow::appendSlamWorldFramePoints(const SlamOutput& output, boo
 
     SlamWorldPointSegment segment;
     segment.timestampNs = output.currentPose.timestampNs;
-    segment.poseCorrectionEpoch = output.poseCorrectionEpoch;
-    segment.pose = output.currentPose;
+    segment.odomFromPublished = SlamMapSegment::matrix(output.publishedCorrection).inverted();
     if (segment.timestampNs <= 0 && !slamWorldPointSegments.isEmpty()) {
         segment.timestampNs =
             slamWorldPointSegments.back().timestampNs +
             static_cast<int64_t>(slamRuntimeConfig.inputFrameDurationMs) * int64_t{1000000};
     }
-    segment.points.reserve(output.publishedWorldFramePoints.size());
-    for (const SlamPoint& point : output.publishedWorldFramePoints) {
-        segment.points.push_back(toPointCloudPoint(point));
-    }
+    segment.points = output.publishedWorldFramePoints;
     slamWorldPointSegments.push_back(std::move(segment));
 
     const int64_t latestTimestampNs = slamWorldPointSegments.back().timestampNs;
@@ -1785,90 +1774,6 @@ void LivoxViewerWindow::appendSlamWorldFramePoints(const SlamOutput& output, boo
     }
     if (refreshDisplay && slamWorldFrameVisible) {
         refreshSlamWorldPointCloud();
-    }
-}
-
-void LivoxViewerWindow::correctSlamWorldPointSegments(
-    const QVector<SlamTrajectoryPoint>& optimizedTrajectory)
-{
-    if (slamWorldPointSegments.isEmpty()) {
-        return;
-    }
-
-    struct PoseCorrection {
-        int64_t timestampNs = 0;
-        Eigen::Quaterniond rotation = Eigen::Quaterniond::Identity();
-        Eigen::Vector3d translation = Eigen::Vector3d::Zero();
-    };
-
-    QVector<QVector<PoseCorrection>> correctionsByEpoch;
-    int segmentIndex = 0;
-    for (const SlamTrajectoryPoint& optimizedPoint : optimizedTrajectory) {
-        while (segmentIndex + 1 < slamWorldPointSegments.size() &&
-               std::abs(slamWorldPointSegments.at(segmentIndex + 1).timestampNs -
-                        optimizedPoint.pose.timestampNs) <
-                   std::abs(slamWorldPointSegments.at(segmentIndex).timestampNs -
-                            optimizedPoint.pose.timestampNs)) {
-            ++segmentIndex;
-        }
-        const Eigen::Isometry3d correction =
-            slamPoseTransform(optimizedPoint.pose) *
-            slamPoseTransform(slamWorldPointSegments.at(segmentIndex).pose).inverse();
-        const int epoch = slamWorldPointSegments.at(segmentIndex).poseCorrectionEpoch;
-        if (correctionsByEpoch.size() <= epoch) {
-            correctionsByEpoch.resize(epoch + 1);
-        }
-        correctionsByEpoch[epoch].push_back({optimizedPoint.pose.timestampNs,
-                                             Eigen::Quaterniond(correction.rotation()),
-                                             correction.translation()});
-    }
-
-    SlamWorldPointSegment* segments = slamWorldPointSegments.data();
-    const int segmentCount = slamWorldPointSegments.size();
-    const int threadCount = std::max(1, slamRuntimeConfig.numberOfCores);
-#pragma omp parallel for num_threads(threadCount)
-    for (int segmentIndex = 0; segmentIndex < segmentCount; ++segmentIndex) {
-        SlamWorldPointSegment& segment = segments[segmentIndex];
-        const QVector<PoseCorrection>& corrections =
-            correctionsByEpoch.at(segment.poseCorrectionEpoch);
-        const auto upper = std::lower_bound(
-            corrections.cbegin(),
-            corrections.cend(),
-            segment.timestampNs,
-            [](const PoseCorrection& correction, int64_t timestampNs) {
-                return correction.timestampNs < timestampNs;
-            });
-
-        Eigen::Quaterniond rotation;
-        Eigen::Vector3d translation;
-        if (upper == corrections.cbegin()) {
-            rotation = upper->rotation;
-            translation = upper->translation;
-        } else if (upper == corrections.cend()) {
-            rotation = corrections.back().rotation;
-            translation = corrections.back().translation;
-        } else {
-            const PoseCorrection& before = *(upper - 1);
-            const double alpha = double(segment.timestampNs - before.timestampNs) /
-                                 double(upper->timestampNs - before.timestampNs);
-            rotation = before.rotation.slerp(alpha, upper->rotation).normalized();
-            translation = before.translation * (1.0 - alpha) + upper->translation * alpha;
-        }
-
-        const Eigen::Matrix3f rotationMatrix = rotation.toRotationMatrix().cast<float>();
-        const Eigen::Vector3f translationVector = translation.cast<float>();
-        for (PointCloudPoint& point : segment.points) {
-            const Eigen::Vector3f corrected =
-                rotationMatrix * Eigen::Vector3f(point.x, point.y, point.z) + translationVector;
-            point.x = corrected.x();
-            point.y = corrected.y();
-            point.z = corrected.z();
-        }
-
-        Eigen::Isometry3d correctionTransform = Eigen::Isometry3d::Identity();
-        correctionTransform.linear() = rotation.toRotationMatrix();
-        correctionTransform.translation() = translation;
-        setSlamPoseTransform(segment.pose, correctionTransform * slamPoseTransform(segment.pose));
     }
 }
 
@@ -1895,20 +1800,26 @@ void LivoxViewerWindow::refreshSlamWorldPointCloud()
         static_cast<int64_t>(std::max<uint64_t>(uint64_t{1}, slamWorldDisplayWindowMs)) * int64_t{1000000};
     const int64_t windowStartNs = latestTimestampNs > windowNs ? latestTimestampNs - windowNs : 0;
 
-    int targetStart = 0;
-    while (targetStart < slamWorldPointSegments.size() &&
-           slamWorldPointSegments.at(targetStart).timestampNs < windowStartNs) {
-        ++targetStart;
-    }
+    const int targetStart = int(std::lower_bound(slamWorldPointSegments.cbegin(), slamWorldPointSegments.cend(),
+        windowStartNs, [](const auto& segment, int64_t time) { return segment.timestampNs < time; })
+        - slamWorldPointSegments.cbegin());
     const int targetEnd = slamWorldPointSegments.size();
 
     auto appendDisplayedSegment = [this](const SlamWorldPointSegment& segment) {
         PointCloudFrame frame;
         frame.timestamp = static_cast<uint64_t>(std::max<int64_t>(int64_t{0}, segment.timestampNs));
         frame.device_handle = 0;
-        frame.points = segment.points;
+        frame.points = displayPoints(segment.points);
         applyPointCloudPipeline(frame, slamPointCloudView);
-        slamPointCloudView->appendPointCloudSegment(std::move(frame.points));
+        // Share the original scan with the export map. Recreate CPU display
+        // data only for inspection, using the exact settings of this scan.
+        auto restore = [source = segment.points, colors = pointCloudColorConfig(),
+                        filters = pointCloudFilterConfig()] {
+            auto points = displayPoints(source);
+            PointCloudColorizer::apply(points, colors);
+            return PointCloudFilter::apply(points, filters);
+        };
+        slamPointCloudView->appendPointCloudSegment(std::move(frame.points), segment.correction, std::move(restore));
     };
 
     const bool needsRebuild =
@@ -2163,7 +2074,7 @@ void LivoxViewerWindow::exportSlamGlobalMapFromDialog()
         return;
     }
 
-    QVector<SlamPoint> points = bridge->globalMapSnapshot();
+    auto points = bridge->globalMapSnapshot();
     if (points.isEmpty()) {
         const QString message = QStringLiteral("当前没有可导出的 SLAM 完整全局地图。请在 SLAM 设置中启用完整地图保存并重新运行 SLAM。");
         bridge->setErrorMessage(message);
@@ -2267,13 +2178,14 @@ void LivoxViewerWindow::exportFreeDomMapFromDialog(bool voxelCenters)
         return;
     }
 
+    auto liveExport = bridge->freeDomExport();
     QVector<SlamPoint> points = voxelCenters
         ? bridge->freeDomStaticVoxelSnapshot()
         : bridge->freeDomStaticMapSnapshot();
     const QString mapName = voxelCenters
         ? QStringLiteral("静态 Voxel 地图")
         : QStringLiteral("静态点地图");
-    if (points.isEmpty()) {
+    if (!liveExport && points.isEmpty()) {
         const QString message = QStringLiteral("当前没有可导出的 FreeDOM %1。请启用 FreeDOM 并运行到地图快照生成。")
                                     .arg(mapName);
         bridge->setErrorMessage(message);
@@ -2317,20 +2229,18 @@ void LivoxViewerWindow::exportFreeDomMapFromDialog(bool voxelCenters)
         dialog.selectedFiles().first(), lasFormat);
     settings.setValue(QStringLiteral("slam/lastMapExportDir"),
                       QFileInfo(filePath).absolutePath());
-    const int pointCount = points.size();
     const SlamMapExport::Format format = lasFormat
         ? SlamMapExport::Format::Las
         : SlamMapExport::Format::Pcd;
     slamMapExportActive.store(true);
     updateSlamControlBarUi();
     bridge->clearErrorMessage();
-    logMessage(QStringLiteral("[FreeDOM] 开始保存%1: points=%2, file=%3")
-                   .arg(mapName,
-                        QString::number(pointCount),
-                        QDir::toNativeSeparators(filePath)));
+    logMessage(QStringLiteral("[FreeDOM] 开始保存%1 到 %2").arg(mapName, QDir::toNativeSeparators(filePath)));
 
     slamMapExportWorker = std::thread(
-        [this, filePath, points = std::move(points), format, pointCount, mapName]() {
+        [this, filePath, points = std::move(points), format, liveExport, voxelCenters, mapName]() mutable {
+            if (liveExport) points = liveExport(voxelCenters);
+            const int pointCount = points.size();
             QString error;
             const bool ok = SlamMapExport::save(filePath, points, format, &error);
             QMetaObject::invokeMethod(
@@ -2456,7 +2366,7 @@ void LivoxViewerWindow::exportSlamGlobalMap(bool lasFormat)
         return;
     }
 
-    QVector<SlamPoint> points = bridge->globalMapSnapshot();
+    auto points = bridge->globalMapSnapshot();
     if (points.isEmpty()) {
         const QString message = QStringLiteral("当前没有可导出的 SLAM 完整全局地图。请在 SLAM 设置中启用完整地图保存并重新运行 SLAM。");
         bridge->setErrorMessage(message);
@@ -2538,7 +2448,9 @@ void LivoxViewerWindow::submitSlamOutputForUi(const SlamOutput& output)
         logMessage(QStringLiteral("[SLAM] %1").arg(output.message));
     }
     appendSlamWorldFramePoints(output);
-    ensureSlamUiBridge()->receiveSlamOutput(output);
+    auto* bridge = ensureSlamUiBridge();
+    bridge->receiveSlamOutput(output);
+    if (!output.odometryOnly) bridge->publishRenderSnapshot();
     showOfflineSlamFailureDialog(output.status, output.message);
 }
 
@@ -2561,6 +2473,7 @@ void LivoxViewerWindow::submitSlamOutputsForUi(const QVector<SlamOutput>& output
     if (slamWorldFrameVisible && !outputs.isEmpty()) {
         refreshSlamWorldPointCloud();
     }
+    bridge->publishRenderSnapshot();
     showOfflineSlamFailureDialog(failureStatus, failureMessage);
 }
 

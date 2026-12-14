@@ -29,6 +29,7 @@
 #include <QWheelEvent>
 
 #include <deque>
+#include <array>
 #include <functional>
 #include <memory>
 #include <limits>
@@ -114,7 +115,10 @@ public:
     void updatePointCloud(const PointCloudFrame& frame);
     void updatePointCloud(PointCloudFrame&& frame);
     void clearPointCloudSegments();
-    void appendPointCloudSegment(QVector<PointCloudPoint>&& points);
+    using SegmentSource = std::function<QVector<PointCloudPoint>()>;
+    void appendPointCloudSegment(QVector<PointCloudPoint>&& points, const QMatrix4x4& correction = {},
+                                 SegmentSource source = {});
+    void setPointCloudSegmentTransforms(const QVector<QMatrix4x4>& transforms);
     void removeFirstPointCloudSegment();
     int pointCloudSegmentCount() const;
     void recolorCurrentPointCloud(const std::function<void(QVector<PointCloudPoint>&)>& colorize);
@@ -222,8 +226,9 @@ private:
     bool pickNearestPoint(const QPoint& pos, QVector3D& outWorld, QPoint& outScreen, int pixelRadius = 10);
     void uploadPointCloudPoints(QVector<PointCloudPoint>&& points);
     void uploadPointCloudSegment(PointCloudSegment& segment);
-    void uploadPointCloudSegmentClip(PointCloudSegment& segment);
-    void uploadPointCloudSegmentSelection(PointCloudSegment& segment);
+    void drawPointCloudSegments(bool edlActive);
+    void queuePointCloudSegmentClip(PointCloudSegment& segment);
+    void queuePointCloudSegmentSelection(PointCloudSegment& segment);
     void uploadSelectionPoints(QVector<PointCloudPoint>&& points);
     void syncPendingPointCloudBuffers();
     void destroyPointCloudSegments();
@@ -355,28 +360,59 @@ private:
 
     QVector<PointCloudPoint> m_points;
     QVector<PointCloudPoint> m_selectedPoints;
+    struct SegmentBounds {
+        QVector3D center, extent;
+        QVector3D worldCenter, worldExtent;
+        void transform(const QMatrix4x4& matrix);
+    };
+    struct SegmentRange : SegmentBounds {
+        static constexpr int chunkSize = 256;
+        QVector<SegmentBounds> chunks;
+        int end = 0;
+        quint64 id = 0;
+        void transform(const QMatrix4x4& matrix);
+    };
+    struct SegmentBatch {
+        QOpenGLBuffer vbo;
+        QOpenGLVertexArrayObject vao;
+        std::array<QMatrix4x4, 48> transforms;
+        std::array<SegmentRange, 48> ranges;
+        bool indexedColor = false;
+        int first = 0, end = 0, capacity = 0, slotsUsed = 0;
+        bool corrected = false;
+    };
+    std::deque<std::unique_ptr<SegmentBatch>> m_segmentBatches;
+    std::array<QVector4D, 256> m_segmentPalette{};
+    GLuint m_segmentPaletteTexture = 0;
+    bool m_segmentPaletteDirty = false;
+    QMatrix4x4 m_historyView, m_historyProjection;
+    QSize m_historySize;
+    quint64 m_historyLastId = 0;
     struct PointCloudSegment {
         quint64 id = 0;
         QVector<PointCloudPoint> points;
         QVector<PointCloudPoint> clippedPoints;
         QVector<PointCloudPoint> selectedPoints;
-        QOpenGLBuffer vbo;
-        QOpenGLVertexArrayObject vao;
+        QMatrix4x4 correction;
+        SegmentBatch* batch = nullptr;
+        int first = 0, slot = 0;
+        SegmentSource source;
+        qsizetype pointCount = 0;
+        QVector<PointCloudPoint> localPoints() const;
+        QVector<PointCloudPoint> worldPoints() const;
         QOpenGLBuffer clippedVbo;
         QOpenGLVertexArrayObject clippedVao;
         QOpenGLBuffer selectedVbo;
         QOpenGLVertexArrayObject selectedVao;
-        qsizetype bufferCapacityBytes = 0;
         qsizetype clippedBufferCapacityBytes = 0;
         qsizetype selectedBufferCapacityBytes = 0;
-        int pointCount = 0;
         int clippedPointCount = 0;
         int selectedPointCount = 0;
-        bool sourceUploadPending = true;
+        bool clipUploadPending = false;
+        bool selectionUploadPending = false;
 
         PointCloudSegment()
-            : vbo(QOpenGLBuffer::VertexBuffer)
-            , clippedVbo(QOpenGLBuffer::VertexBuffer)
+            : clippedVbo(QOpenGLBuffer::VertexBuffer)
             , selectedVbo(QOpenGLBuffer::VertexBuffer)
         {}
     };
@@ -388,6 +424,8 @@ private:
     QOpenGLVertexArrayObject m_selectionVao;
     qsizetype m_selectionBufferCapacityBytes = 0;
     int m_selectionPointCount = 0;
+    std::size_t m_firstPendingSegment = 0;
+    bool m_segmentOverlayUploadPending = false;
     bool m_pointCloudGpuUploadPending = false;
 
     SelectionRegion m_selectionRegion;
@@ -438,6 +476,7 @@ private:
     bool m_mousePressed;
 
     float m_pointSize = 2.0f;
+    float m_maxLineWidth = 1.0f;
     float m_pointOpacity = 1.0f;
     ProjectionMode m_projectionMode = ProjectionMode::Perspective;
 

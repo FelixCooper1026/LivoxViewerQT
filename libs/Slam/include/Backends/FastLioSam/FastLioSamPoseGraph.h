@@ -4,8 +4,8 @@
 #include "Backends/FastLioSam/FastLioSamBackendState.h"
 
 gtsam::Pose3 pclPointTogtsamPose3(const PointTypePose& point);
-gtsam::Pose3 trans2gtsamPose(const float transform[6]);
 void getCurPose(FastLioAlgorithmState& state);
+SlamPose mapCorrection(const gtsam::Pose3& transform, int64_t timestampNs);
 bool saveFrame(FastLioAlgorithmState& state);
 void addOdomFactor(FastLioAlgorithmState& state);
 void addLoopFactor(FastLioAlgorithmState& state);

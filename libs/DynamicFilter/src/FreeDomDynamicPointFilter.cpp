@@ -191,7 +191,13 @@ void FreeDomDynamicPointFilter::createEngine()
     });
     engine_->set_map_removal_callback([this](const freedom::MRMap& map) {
         if(buildingDebugSnapshot_)
-            FreeDomSnapshotBuilder::appendMap(map, *buildingDebugSnapshot_);
+            FreeDomSnapshotBuilder::appendRaycast(map, *buildingDebugSnapshot_);
+        if (debugEnabled_ && (frameVersion_ == 1 || frameVersion_ % mapSnapshotIntervalFrames_ == 0)) {
+            auto layers = std::make_shared<FreeDomMapSnapshot>();
+            layers->version = frameVersion_;
+            FreeDomSnapshotBuilder::buildLayers(map, *layers);
+            latestMapSnapshot_ = std::move(layers);
+        }
     });
     buildingDebugSnapshot_.reset();
     latestDebugSnapshot_.reset();
@@ -259,16 +265,6 @@ bool FreeDomDynamicPointFilter::processFrame(const DynamicFilterFrame& frame,
         latestDebugSnapshot_ = buildingDebugSnapshot_;
         buildingDebugSnapshot_.reset();
     }
-    if(frameVersion_ == 1 ||
-       (frameVersion_ % mapSnapshotIntervalFrames_) == 0)
-    {
-        auto mapSnapshot = std::make_shared<FreeDomMapSnapshot>();
-        FreeDomSnapshotBuilder::buildMap(*engine_, frameVersion_, *mapSnapshot);
-        if(latestDebugSnapshot_)
-            mapSnapshot->raycastedVoxelCenters =
-                latestDebugSnapshot_->raycastedVoxelCenters;
-        latestMapSnapshot_ = std::move(mapSnapshot);
-    }
 
     result->timestampNs = frame.timestampNs;
     result->labels.resize(frame.lidarFrameCloud->points.size());
@@ -330,4 +326,11 @@ bool FreeDomDynamicPointFilter::processFrame(const DynamicFilterFrame& frame,
     if(error)
         error->clear();
     return true;
+}
+
+FreeDomMapSnapshot FreeDomDynamicPointFilter::snapshot() const
+{
+    FreeDomMapSnapshot result;
+    FreeDomSnapshotBuilder::buildMap(*engine_, frameVersion_, result);
+    return result;
 }

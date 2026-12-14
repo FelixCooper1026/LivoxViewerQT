@@ -160,15 +160,16 @@ void FreeDomSnapshotBuilder::appendDepthImage(const freedom::DepthImage& depthIm
     copyImage(depthImage.get_inpainted_image(), output.enhancedDepthImage);
 }
 
-void FreeDomSnapshotBuilder::appendMap(const freedom::MRMap& map,
-                                       FreeDomDebugSnapshot& output)
+void FreeDomSnapshotBuilder::appendRaycast(const freedom::MRMap& map, FreeDomDebugSnapshot& output)
 {
-    output.raycastedVoxelCenters.clear();
-    output.freeVoxelCenters.clear();
-    output.staticVoxelCenters.clear();
     appendRaycastedVoxels(map, output.raycastedVoxelCenters);
-    appendFreeVoxels(map, output.freeVoxelCenters);
+}
+
+void FreeDomSnapshotBuilder::buildLayers(const freedom::MRMap& map, FreeDomMapSnapshot& output)
+{
+    output.voxelSizeM = static_cast<float>(map.getVoxelSize());
     appendStaticVoxels(map, output.staticVoxelCenters);
+    appendFreeVoxels(map, output.freeVoxelCenters);
 }
 
 void FreeDomSnapshotBuilder::buildMap(const freedom::FreeDOM& engine,
@@ -177,13 +178,10 @@ void FreeDomSnapshotBuilder::buildMap(const freedom::FreeDOM& engine,
 {
     output = FreeDomMapSnapshot{};
     output.version = version;
-    output.voxelSizeM = static_cast<float>(engine.map_state().getVoxelSize());
     freedom::FreeDOM::StaticMapSnapshot coreSnapshot;
     engine.build_static_map_snapshot(coreSnapshot);
     output.staticPoints.reserve(coreSnapshot.point_map.size());
     for(const freedom::Point& point : coreSnapshot.point_map)
         output.staticPoints.emplace_back(point.cast<float>());
-    appendStaticVoxels(engine.map_state(), output.staticVoxelCenters);
-    appendFreeVoxels(engine.map_state(), output.freeVoxelCenters);
-    appendRaycastedVoxels(engine.map_state(), output.raycastedVoxelCenters);
+    buildLayers(engine.map_state(), output);
 }

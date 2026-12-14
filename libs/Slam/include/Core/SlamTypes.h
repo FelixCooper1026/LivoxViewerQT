@@ -8,6 +8,7 @@
 #include <QVector>
 
 #include <cstdint>
+#include <functional>
 
 enum class SlamTimeSource {
     Unknown,
@@ -156,6 +157,9 @@ struct SlamOutput {
     QVector<SlamTrajectoryPoint> newTrajectoryPoints;
     bool optimizedTrajectoryReset = false;
     QVector<SlamTrajectoryPoint> optimizedTrajectory;
+    // Absolute map-from-odometry transforms, timestamped at graph nodes.
+    QVector<SlamPose> keyframeCorrections;
+    SlamPose publishedCorrection;
     QVector<SlamPoint> publishedWorldFramePoints;
     QVector<SlamPoint> publishedBodyFramePoints;
     QVector<SlamPoint> dynamicDetectionFrameWorldPoints;
@@ -166,6 +170,7 @@ struct SlamOutput {
     QVector<SlamPoint> freeDomFreeVoxelPoints;
     QVector<SlamPoint> freeDomStaticVoxelPoints;
     QVector<SlamPoint> freeDomStaticMapPoints;
+    std::function<QVector<SlamPoint>(bool)> freeDomExport;
     QVector<SlamPoint> freeDomEnhancedPoints;
     float freeDomVoxelSizeM = 0.0f;
     QByteArray freeDomDepthImage;
@@ -176,8 +181,6 @@ struct SlamOutput {
     bool freeDomDebugSnapshotUpdated = false;
     bool freeDomMapSnapshotUpdated = false;
     QVector<SlamPoint> newGlobalMapPoints;
-    bool optimizedGlobalMapReset = false;
-    QVector<SlamPoint> optimizedGlobalMapPoints;
     QVector<SlamLoopClosureEdge> loopClosureEdges;
     SlamDynamicObjectStats dynamicObjectStats;
     QString message;
@@ -189,7 +192,6 @@ struct SlamOutput {
     int trajectoryPointCount = 0;
     int keyframeCount = 0;
     int loopClosureCount = 0;
-    int poseCorrectionEpoch = 0;
     bool imuHealthy = false;
     bool odometryOnly = false;
 };

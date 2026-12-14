@@ -2,6 +2,7 @@
 #define LIVOXVIEWER_SLAMUIBRIDGE_H
 
 #include "Core/SlamTypes.h"
+#include "Core/SlamMapSegment.h"
 #include "Visualization/SlamRenderSnapshot.h"
 
 #include <QColor>
@@ -49,14 +50,16 @@ public:
     DisplayState displayState() const { return m_displayState; }
     QVector<SlamTrajectoryPoint> trajectorySnapshot() const { return m_trajectory; }
     QVector<SlamTrajectoryPoint> unoptimizedTrajectorySnapshot() const { return m_unoptimizedTrajectory; }
-    QVector<SlamPoint> globalMapSnapshot() const { return m_globalMapPoints; }
+    SlamMapSnapshot globalMapSnapshot() const { return m_globalMap; }
     QVector<SlamPoint> freeDomStaticMapSnapshot() const { return m_freeDomStaticMapPoints; }
     QVector<SlamPoint> freeDomStaticVoxelSnapshot() const { return m_freeDomStaticVoxelPoints; }
+    auto freeDomExport() const { return m_freeDomExport; }
     QImage freeDomDepthImage() const { return m_freeDomDepthImage; }
     QImage freeDomEnhancedDepthImage() const { return m_freeDomEnhancedDepthImage; }
 
 public slots:
     void receiveSlamOutput(const SlamOutput& output);
+    void publishRenderSnapshot();
     void setWorldFrameColor(const QColor& color);
     void setBodyFrameColor(const QColor& color);
     void setDynamicObjectColor(const QColor& color);
@@ -102,11 +105,6 @@ signals:
     void poseAxisVerticesReady(const QVector<SlamRenderVertex>& vertices);
 
 private:
-    struct DenseGlobalMapSegment {
-        int poseCorrectionEpoch = 0;
-        SlamPose pose;
-        QVector<SlamPoint> points;
-    };
 
     void refreshStatus();
     SlamRenderSnapshot buildRenderSnapshot();
@@ -119,9 +117,6 @@ private:
     QVector<SlamRenderVertex> buildPoseAxisVertices() const;
     void appendTrajectory(const SlamOutput& output);
     void appendGlobalMap(const SlamOutput& output);
-    void correctDenseGlobalMap(const QVector<SlamTrajectoryPoint>& optimizedTrajectory);
-    void rebuildDenseGlobalMapSnapshot();
-    qsizetype denseGlobalMapPointCount() const;
 
     SlamOutput m_latestOutput;
     DisplayState m_displayState;
@@ -131,13 +126,14 @@ private:
     SlamPose m_lastTrajectoryPose;
     double m_travelDistanceM = 0.0;
     bool m_hasTrajectoryPose = false;
-    QVector<SlamPoint> m_globalMapPoints;
+    SlamMapSnapshot m_globalMap;
     QVector<SlamPoint> m_freeDomScanVoxelPoints;
     QVector<SlamPoint> m_freeDomDynamicVoxelPoints;
     QVector<SlamPoint> m_freeDomRaycastedVoxelPoints;
     QVector<SlamPoint> m_freeDomFreeVoxelPoints;
     QVector<SlamPoint> m_freeDomStaticVoxelPoints;
     QVector<SlamPoint> m_freeDomStaticMapPoints;
+    std::function<QVector<SlamPoint>(bool)> m_freeDomExport;
     QVector<SlamPoint> m_freeDomEnhancedPoints;
     QVector<SlamRenderVertex> m_freeDomScanVoxelVertices;
     QVector<SlamRenderVertex> m_freeDomDynamicVoxelVertices;
@@ -151,7 +147,6 @@ private:
     quint64 m_freeDomStaticVoxelRevision = 0;
     QImage m_freeDomDepthImage;
     QImage m_freeDomEnhancedDepthImage;
-    QVector<DenseGlobalMapSegment> m_denseGlobalMapSegments;
     QVector<SlamLoopClosureEdge> m_loopClosureEdges;
     quint64 m_worldFramePointTotal = 0;
     QString m_errorMessage;
@@ -192,8 +187,7 @@ private:
     SlamPose m_initialPose;
     bool m_hasInitialPose = false;
     bool m_hasCurrentPose = false;
-    bool m_hasOptimizedTrajectory = false;
-    bool m_hasOptimizedGlobalMap = false;
+    QVector<SlamTrajectoryPoint> m_graphNodes;
     bool m_renderSnapshotDirty = true;
     quint64 m_renderSnapshotBytes = 0;
 };

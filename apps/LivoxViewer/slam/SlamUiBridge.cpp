@@ -62,28 +62,6 @@ QVector3D posePosition(const SlamPose& pose)
     return QVector3D(float(pose.tx), float(pose.ty), float(pose.tz));
 }
 
-Eigen::Isometry3d poseTransform(const SlamPose& pose)
-{
-    Eigen::Quaterniond rotation(pose.qw, pose.qx, pose.qy, pose.qz);
-    rotation.normalize();
-    Eigen::Isometry3d transform = Eigen::Isometry3d::Identity();
-    transform.linear() = rotation.toRotationMatrix();
-    transform.translation() = Eigen::Vector3d(pose.tx, pose.ty, pose.tz);
-    return transform;
-}
-
-void setPoseTransform(SlamPose& pose, const Eigen::Isometry3d& transform)
-{
-    const Eigen::Quaterniond rotation(transform.rotation());
-    pose.tx = transform.translation().x();
-    pose.ty = transform.translation().y();
-    pose.tz = transform.translation().z();
-    pose.qx = rotation.x();
-    pose.qy = rotation.y();
-    pose.qz = rotation.z();
-    pose.qw = rotation.w();
-}
-
 SlamRenderPose renderPose(const SlamPose& pose, bool valid)
 {
     SlamRenderPose result;
@@ -276,7 +254,6 @@ void SlamUiBridge::receiveSlamOutput(const SlamOutput& output)
             m_hasInitialPose = true;
         }
         m_displayState.currentPose = formatPose(output.currentPose);
-        emit displayStateChanged();
         emit renderPoseReady(renderPose(output.currentPose, m_hasCurrentPose));
         emit poseAxisVerticesReady(buildPoseAxisVertices());
         return;
@@ -284,6 +261,8 @@ void SlamUiBridge::receiveSlamOutput(const SlamOutput& output)
     const SlamPose retainedPose = m_latestOutput.currentPose;
     const bool retainedPoseValid = m_hasCurrentPose;
     m_latestOutput = output;
+    if (output.freeDomExport || output.freeDomMapSnapshotUpdated || output.status == SlamStatusCode::Stopped)
+        m_freeDomExport = output.freeDomExport;
     m_renderSnapshotDirty = true;
     if (output.freeDomDebugSnapshotUpdated) {
         m_freeDomScanVoxelPoints = output.freeDomScanVoxelPoints;
@@ -326,14 +305,6 @@ void SlamUiBridge::receiveSlamOutput(const SlamOutput& output)
         rebuildFreeDomVoxelVertices(m_freeDomStaticVoxelPoints, m_freeDomStaticVoxelColor,
                                     m_freeDomStaticVoxelVisible,
                                     m_freeDomStaticVoxelVertices, m_freeDomStaticVoxelRevision);
-        if (!output.freeDomRaycastedVoxelPoints.isEmpty()) {
-            m_freeDomRaycastedVoxelPoints = output.freeDomRaycastedVoxelPoints;
-            rebuildFreeDomVoxelVertices(m_freeDomRaycastedVoxelPoints,
-                                        m_freeDomRaycastedVoxelColor,
-                                        m_freeDomRaycastedVoxelVisible,
-                                        m_freeDomRaycastedVoxelVertices,
-                                        m_freeDomRaycastedVoxelRevision);
-        }
     }
     if (output.currentPoseValid) {
         m_hasCurrentPose = true;
@@ -365,7 +336,6 @@ void SlamUiBridge::receiveSlamOutput(const SlamOutput& output)
     }
     m_latestOutput.newGlobalMapPoints.clear();
     m_latestOutput.optimizedTrajectory.clear();
-    m_latestOutput.optimizedGlobalMapPoints.clear();
     m_latestOutput.loopClosureEdges.clear();
 }
 
@@ -696,22 +666,21 @@ void SlamUiBridge::clearDisplay()
     m_lastTrajectoryPose = SlamPose();
     m_travelDistanceM = 0.0;
     m_hasTrajectoryPose = false;
-    m_globalMapPoints.clear();
+    m_globalMap = {};
     m_freeDomScanVoxelPoints.clear();
     m_freeDomDynamicVoxelPoints.clear();
     m_freeDomRaycastedVoxelPoints.clear();
     m_freeDomFreeVoxelPoints.clear();
     m_freeDomStaticVoxelPoints.clear();
     m_freeDomStaticMapPoints.clear();
+    m_freeDomExport = {};
     m_freeDomEnhancedPoints.clear();
     rebuildAllFreeDomVoxelVertices();
     m_renderSnapshotDirty = true;
     m_freeDomDepthImage = QImage();
     m_freeDomEnhancedDepthImage = QImage();
-    m_denseGlobalMapSegments.clear();
     m_loopClosureEdges.clear();
-    m_hasOptimizedTrajectory = false;
-    m_hasOptimizedGlobalMap = false;
+    m_graphNodes.clear();
     m_worldFramePointTotal = 0;
     m_latestOutput.publishedWorldFramePoints.clear();
     m_latestOutput.publishedBodyFramePoints.clear();
@@ -732,10 +701,7 @@ void SlamUiBridge::clearDisplay()
 
 void SlamUiBridge::refreshStatus()
 {
-    const bool publishRenderSnapshot = m_renderSnapshotDirty;
-    SlamRenderSnapshot snapshot;
-    if (publishRenderSnapshot)
-        snapshot = buildRenderSnapshot();
+    publishRenderSnapshot();
     m_displayState.status = statusName(m_latestOutput.status);
     m_displayState.mode = m_mode;
     m_displayState.backend = m_backend;
@@ -762,30 +728,11 @@ void SlamUiBridge::refreshStatus()
     m_displayState.trajectoryPoints = QString::number(m_trajectory.size());
     m_displayState.keyframeCount = QString::number(m_latestOutput.keyframeCount);
     m_displayState.loopClosureCount = QString::number(m_latestOutput.loopClosureCount);
-    if (publishRenderSnapshot) {
-        m_renderSnapshotBytes =
-            vectorBytes(snapshot.trajectoryVertices.size(), sizeof(SlamRenderVertex)) +
-            vectorBytes(snapshot.loopClosureVertices.size(), sizeof(SlamRenderVertex)) +
-            vectorBytes(snapshot.poseAxisVertices.size(), sizeof(SlamRenderVertex)) +
-            vectorBytes(snapshot.worldFrameVertices.size(), sizeof(SlamRenderVertex)) +
-            vectorBytes(snapshot.bodyFrameVertices.size(), sizeof(SlamRenderVertex)) +
-            vectorBytes(snapshot.dynamicObjectVertices.size(), sizeof(SlamRenderVertex)) +
-            vectorBytes(snapshot.dynamicAggressiveVertices.size(), sizeof(SlamRenderVertex)) +
-            vectorBytes(snapshot.dynamicModerateVertices.size(), sizeof(SlamRenderVertex)) +
-            vectorBytes(snapshot.dynamicConservativeVertices.size(), sizeof(SlamRenderVertex)) +
-            vectorBytes(snapshot.freeDomScanVoxelVertices.size(), sizeof(SlamRenderVertex)) +
-            vectorBytes(snapshot.freeDomDynamicVoxelVertices.size(), sizeof(SlamRenderVertex)) +
-            vectorBytes(snapshot.freeDomRaycastedVoxelVertices.size(), sizeof(SlamRenderVertex)) +
-            vectorBytes(snapshot.freeDomFreeVoxelVertices.size(), sizeof(SlamRenderVertex)) +
-            vectorBytes(snapshot.freeDomStaticVoxelVertices.size(), sizeof(SlamRenderVertex)) +
-            vectorBytes(snapshot.freeDomEnhancedVertices.size(), sizeof(SlamRenderVertex));
-    }
     const quint64 uiBytes =
         vectorBytes(m_trajectory.size(), sizeof(SlamTrajectoryPoint)) +
         vectorBytes(m_unoptimizedTrajectory.size(), sizeof(SlamTrajectoryPoint)) +
-        vectorBytes(m_globalMapPoints.size(), sizeof(SlamPoint)) +
         vectorBytes(m_freeDomStaticMapPoints.size(), sizeof(SlamPoint)) +
-        vectorBytes(denseGlobalMapPointCount(), sizeof(SlamPoint)) +
+        vectorBytes(m_globalMap.size(), sizeof(SlamPoint)) +
         vectorBytes(m_latestOutput.publishedWorldFramePoints.size(), sizeof(SlamPoint)) +
         vectorBytes(m_latestOutput.publishedBodyFramePoints.size(), sizeof(SlamPoint)) +
         vectorBytes(m_latestOutput.dynamicDetectionFrameWorldPoints.size(), sizeof(SlamPoint)) +
@@ -795,7 +742,7 @@ void SlamUiBridge::refreshStatus()
     m_displayState.mapPoints = QString::number(m_latestOutput.mapPointCount);
     m_displayState.worldFramePoints = QString::number(m_worldFramePointTotal);
     m_displayState.bodyFramePoints = QString::number(m_latestOutput.publishedBodyFramePoints.size());
-    m_displayState.globalMapPoints = QString::number(m_globalMapPoints.size());
+    m_displayState.globalMapPoints = QString::number(m_globalMap.size());
     m_displayState.dynamicMode = m_latestOutput.dynamicObjectStats.enabled
         ? dynamicBackendName(m_latestOutput.dynamicObjectStats.backend)
         : QStringLiteral("关闭");
@@ -861,10 +808,30 @@ void SlamUiBridge::refreshStatus()
                                         m_displayState.backendMs);
     emit statusTextReady(statusText);
     emit displayStateChanged();
-    if (publishRenderSnapshot) {
-        emit renderSnapshotReady(snapshot);
-        m_renderSnapshotDirty = false;
-    }
+}
+
+void SlamUiBridge::publishRenderSnapshot()
+{
+    if (!m_renderSnapshotDirty) return;
+    m_renderSnapshotDirty = false;
+    const auto snapshot = buildRenderSnapshot();
+    m_renderSnapshotBytes =
+        vectorBytes(snapshot.trajectoryVertices.size(), sizeof(SlamRenderVertex)) +
+        vectorBytes(snapshot.loopClosureVertices.size(), sizeof(SlamRenderVertex)) +
+        vectorBytes(snapshot.poseAxisVertices.size(), sizeof(SlamRenderVertex)) +
+        vectorBytes(snapshot.worldFrameVertices.size(), sizeof(SlamRenderVertex)) +
+        vectorBytes(snapshot.bodyFrameVertices.size(), sizeof(SlamRenderVertex)) +
+        vectorBytes(snapshot.dynamicObjectVertices.size(), sizeof(SlamRenderVertex)) +
+        vectorBytes(snapshot.dynamicAggressiveVertices.size(), sizeof(SlamRenderVertex)) +
+        vectorBytes(snapshot.dynamicModerateVertices.size(), sizeof(SlamRenderVertex)) +
+        vectorBytes(snapshot.dynamicConservativeVertices.size(), sizeof(SlamRenderVertex)) +
+        vectorBytes(snapshot.freeDomScanVoxelVertices.size(), sizeof(SlamRenderVertex)) +
+        vectorBytes(snapshot.freeDomDynamicVoxelVertices.size(), sizeof(SlamRenderVertex)) +
+        vectorBytes(snapshot.freeDomRaycastedVoxelVertices.size(), sizeof(SlamRenderVertex)) +
+        vectorBytes(snapshot.freeDomFreeVoxelVertices.size(), sizeof(SlamRenderVertex)) +
+        vectorBytes(snapshot.freeDomStaticVoxelVertices.size(), sizeof(SlamRenderVertex)) +
+        vectorBytes(snapshot.freeDomEnhancedVertices.size(), sizeof(SlamRenderVertex));
+    emit renderSnapshotReady(snapshot);
 }
 
 void SlamUiBridge::rebuildFreeDomVoxelVertices(
@@ -931,14 +898,14 @@ SlamRenderSnapshot SlamUiBridge::buildRenderSnapshot()
         snapshot.loopClosureVertices.reserve(m_loopClosureEdges.size() * 2);
         for (const SlamLoopClosureEdge& edge : m_loopClosureEdges) {
             if (edge.currentKeyframeId < 0 || edge.previousKeyframeId < 0 ||
-                edge.currentKeyframeId >= m_trajectory.size() ||
-                edge.previousKeyframeId >= m_trajectory.size()) {
+                edge.currentKeyframeId >= m_graphNodes.size() ||
+                edge.previousKeyframeId >= m_graphNodes.size()) {
                 continue;
             }
             snapshot.loopClosureVertices.push_back(renderVertex(
-                posePosition(m_trajectory.at(edge.currentKeyframeId).pose), 0.9f, 0.9f, 0.0f));
+                posePosition(m_graphNodes.at(edge.currentKeyframeId).pose), 0.9f, 0.9f, 0.0f));
             snapshot.loopClosureVertices.push_back(renderVertex(
-                posePosition(m_trajectory.at(edge.previousKeyframeId).pose), 0.9f, 0.9f, 0.0f));
+                posePosition(m_graphNodes.at(edge.previousKeyframeId).pose), 0.9f, 0.9f, 0.0f));
         }
     }
 
@@ -1040,155 +1007,41 @@ void SlamUiBridge::appendTrajectory(const SlamOutput& output)
             m_lastTrajectoryPose = point.pose;
         }
         m_unoptimizedTrajectory += output.newTrajectoryPoints;
+        m_trajectory += output.newTrajectoryPoints;
+        m_trajectory.back().pose = output.currentPose;
         if (m_unoptimizedTrajectory.size() > kMaxTrajectoryPoints) {
-            m_unoptimizedTrajectory.erase(
-                m_unoptimizedTrajectory.begin(),
-                m_unoptimizedTrajectory.begin() +
-                    (m_unoptimizedTrajectory.size() - kMaxTrajectoryPoints));
-        }
-        if (!m_hasOptimizedTrajectory) {
-            m_trajectory += output.newTrajectoryPoints;
+            const int excess = int(m_unoptimizedTrajectory.size()) - kMaxTrajectoryPoints;
+            m_unoptimizedTrajectory.remove(0, excess);
+            m_trajectory.remove(0, excess);
         }
     }
-    if (output.optimizedTrajectoryReset) {
-        m_trajectory.clear();
-        m_hasOptimizedTrajectory = true;
-    }
-    if (!output.optimizedTrajectory.isEmpty()) {
-        if (!m_hasOptimizedTrajectory) {
-            m_trajectory.clear();
-            m_hasOptimizedTrajectory = true;
-        }
-        m_trajectory += output.optimizedTrajectory;
+    if (output.optimizedTrajectoryReset) m_graphNodes.clear();
+    m_graphNodes += output.optimizedTrajectory;
+    if (output.keyframeCorrections.isEmpty()) return;
+    // Apply the same correction as the dense map to every recorded pose.
+    for (int i = 0; i < m_trajectory.size(); ++i) {
+        const auto& raw = m_unoptimizedTrajectory.at(i).pose;
+        SlamMapSegment segment;
+        segment.timestampNs = raw.timestampNs;
+        segment.correct(output.keyframeCorrections);
+        const auto xyz = segment.correction.map(posePosition(raw));
+        const auto q = QQuaternion::fromRotationMatrix(segment.correction.normalMatrix()) *
+                       QQuaternion(raw.qw, raw.qx, raw.qy, raw.qz);
+        auto& pose = m_trajectory[i].pose;
+        pose.tx = xyz.x(); pose.ty = xyz.y(); pose.tz = xyz.z();
+        pose.qx = q.x(); pose.qy = q.y(); pose.qz = q.z(); pose.qw = q.scalar();
     }
 }
 
 void SlamUiBridge::appendGlobalMap(const SlamOutput& output)
 {
+    if (!output.keyframeCorrections.isEmpty()) {
+        for (auto& segment : m_globalMap.segments)
+            segment.correct(output.keyframeCorrections);
+    }
     if (!output.newGlobalMapPoints.isEmpty()) {
-        DenseGlobalMapSegment segment;
-        segment.poseCorrectionEpoch = output.poseCorrectionEpoch;
-        segment.pose = output.currentPose;
-        segment.points = output.newGlobalMapPoints;
-        m_denseGlobalMapSegments.push_back(std::move(segment));
-        m_globalMapPoints += output.newGlobalMapPoints;
+        m_globalMap.segments.push_back({output.currentPose.timestampNs, output.newGlobalMapPoints,
+            SlamMapSegment::matrix(output.publishedCorrection).inverted(), {}});
+        m_globalMap.count += output.newGlobalMapPoints.size();
     }
-
-    if (!m_denseGlobalMapSegments.isEmpty()) {
-        if (output.optimizedTrajectoryReset && !output.optimizedTrajectory.isEmpty()) {
-            correctDenseGlobalMap(output.optimizedTrajectory);
-            rebuildDenseGlobalMapSnapshot();
-            m_hasOptimizedGlobalMap = true;
-        }
-        return;
-    }
-
-    if (output.optimizedGlobalMapReset) {
-        m_globalMapPoints.clear();
-        m_hasOptimizedGlobalMap = true;
-    }
-    if (!output.optimizedGlobalMapPoints.isEmpty()) {
-        if (!m_hasOptimizedGlobalMap) {
-            m_globalMapPoints.clear();
-            m_hasOptimizedGlobalMap = true;
-        }
-        m_globalMapPoints += output.optimizedGlobalMapPoints;
-    }
-}
-
-void SlamUiBridge::correctDenseGlobalMap(
-    const QVector<SlamTrajectoryPoint>& optimizedTrajectory)
-{
-    struct PoseCorrection {
-        int64_t timestampNs = 0;
-        Eigen::Quaterniond rotation = Eigen::Quaterniond::Identity();
-        Eigen::Vector3d translation = Eigen::Vector3d::Zero();
-    };
-
-    QVector<QVector<PoseCorrection>> correctionsByEpoch;
-    int segmentIndex = 0;
-    for (const SlamTrajectoryPoint& optimizedPoint : optimizedTrajectory) {
-        while (segmentIndex + 1 < m_denseGlobalMapSegments.size() &&
-               std::abs(m_denseGlobalMapSegments.at(segmentIndex + 1).pose.timestampNs -
-                        optimizedPoint.pose.timestampNs) <
-                   std::abs(m_denseGlobalMapSegments.at(segmentIndex).pose.timestampNs -
-                            optimizedPoint.pose.timestampNs)) {
-            ++segmentIndex;
-        }
-        const Eigen::Isometry3d correction =
-            poseTransform(optimizedPoint.pose) *
-            poseTransform(m_denseGlobalMapSegments.at(segmentIndex).pose).inverse();
-        const int epoch = m_denseGlobalMapSegments.at(segmentIndex).poseCorrectionEpoch;
-        if (correctionsByEpoch.size() <= epoch) {
-            correctionsByEpoch.resize(epoch + 1);
-        }
-        correctionsByEpoch[epoch].push_back({optimizedPoint.pose.timestampNs,
-                                             Eigen::Quaterniond(correction.rotation()),
-                                             correction.translation()});
-    }
-
-    DenseGlobalMapSegment* segments = m_denseGlobalMapSegments.data();
-    const int segmentCount = m_denseGlobalMapSegments.size();
-#pragma omp parallel for
-    for (int index = 0; index < segmentCount; ++index) {
-        DenseGlobalMapSegment& segment = segments[index];
-        const QVector<PoseCorrection>& corrections =
-            correctionsByEpoch.at(segment.poseCorrectionEpoch);
-        const auto upper = std::lower_bound(
-            corrections.cbegin(),
-            corrections.cend(),
-            segment.pose.timestampNs,
-            [](const PoseCorrection& correction, int64_t timestampNs) {
-                return correction.timestampNs < timestampNs;
-            });
-
-        Eigen::Quaterniond rotation;
-        Eigen::Vector3d translation;
-        if (upper == corrections.cbegin()) {
-            rotation = upper->rotation;
-            translation = upper->translation;
-        } else if (upper == corrections.cend()) {
-            rotation = corrections.back().rotation;
-            translation = corrections.back().translation;
-        } else {
-            const PoseCorrection& before = *(upper - 1);
-            const double alpha = double(segment.pose.timestampNs - before.timestampNs) /
-                                 double(upper->timestampNs - before.timestampNs);
-            rotation = before.rotation.slerp(alpha, upper->rotation).normalized();
-            translation = before.translation * (1.0 - alpha) + upper->translation * alpha;
-        }
-
-        const Eigen::Matrix3f rotationMatrix = rotation.toRotationMatrix().cast<float>();
-        const Eigen::Vector3f translationVector = translation.cast<float>();
-        for (SlamPoint& point : segment.points) {
-            const Eigen::Vector3f corrected =
-                rotationMatrix * Eigen::Vector3f(point.x, point.y, point.z) + translationVector;
-            point.x = corrected.x();
-            point.y = corrected.y();
-            point.z = corrected.z();
-        }
-
-        Eigen::Isometry3d correctionTransform = Eigen::Isometry3d::Identity();
-        correctionTransform.linear() = rotation.toRotationMatrix();
-        correctionTransform.translation() = translation;
-        setPoseTransform(segment.pose, correctionTransform * poseTransform(segment.pose));
-    }
-}
-
-void SlamUiBridge::rebuildDenseGlobalMapSnapshot()
-{
-    m_globalMapPoints.clear();
-    m_globalMapPoints.reserve(denseGlobalMapPointCount());
-    for (const DenseGlobalMapSegment& segment : m_denseGlobalMapSegments) {
-        m_globalMapPoints += segment.points;
-    }
-}
-
-qsizetype SlamUiBridge::denseGlobalMapPointCount() const
-{
-    qsizetype pointCount = 0;
-    for (const DenseGlobalMapSegment& segment : m_denseGlobalMapSegments) {
-        pointCount += segment.points.size();
-    }
-    return pointCount;
 }

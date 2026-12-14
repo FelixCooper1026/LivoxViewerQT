@@ -18,6 +18,7 @@ public:
     bool configure(const DynamicFilterRuntimeConfig& config,
                    std::string* error) override;
     void reset() override;
+    FreeDomMapSnapshot snapshot() const;
     bool processFrame(const DynamicFilterFrame& frame,
                       DynamicFilterResult* result,
                       std::string* error) override;

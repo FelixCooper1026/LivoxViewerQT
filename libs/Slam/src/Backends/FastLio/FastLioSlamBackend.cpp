@@ -188,6 +188,7 @@ DynamicObjectDetectorConfig dynamicObjectConfigFromRuntime(const SlamRuntimeConf
     const bool aviaFamily = config.lidarTemplate == SlamLidarTemplate::Avia ||
                             config.lidarTemplate == SlamLidarTemplate::Avia2;
     DynamicObjectDetectorConfig detectorConfig;
+    detectorConfig.workerThreads = config.numberOfCores;
     detectorConfig.horizontalResolutionRad = config.dynamicObjectHorizontalResolutionRad;
     detectorConfig.verticalResolutionRad = config.dynamicObjectVerticalResolutionRad;
     detectorConfig.verticalFovDownDeg = config.dynamicObjectVerticalFovDownDeg;
@@ -256,77 +257,81 @@ DynamicFilterRuntimeConfig dynamicFilterConfigFromRuntime(const SlamRuntimeConfi
 } // namespace
 
 FastLioAlgorithmState::FastLioAlgorithmState(const SlamRuntimeConfig& runtimeConfig)
-        : config(runtimeConfig),
-          featsFromMap(new PointCloudXYZI()),
-          featsUndistort(new PointCloudXYZI()),
-          featsDownBody(new PointCloudXYZI()),
-          featsDownWorld(new PointCloudXYZI()),
-          normvec(new PointCloudXYZI()),
-          laserCloudOri(new PointCloudXYZI()),
-          corrNormvect(new PointCloudXYZI()),
-          imuProcessor(new ImuProcess())
-    {
-        lidarOnly = !config.imuEnabled && config.allowPureLidar;
-        filterSizeSurf = config.filterSizeSurfM;
-        filterSizeMap = config.filterSizeMapM;
-        cubeLen = config.cubeSideLengthM;
-        detRange = static_cast<float>(config.detRangeM);
-        fovDeg = config.fovDegree;
-        fovDegUsed = (fovDeg + 10.0) > 179.9 ? 179.9 : (fovDeg + 10.0);
-        halfFovCos = std::cos(fovDegUsed * 0.5 * PI_M / 180.0);
-
-        xAxisPointBody = V3F(LIDAR_SP_LEN, 0.0f, 0.0f);
-        xAxisPointWorld = V3F(LIDAR_SP_LEN, 0.0f, 0.0f);
-        positionLast = Zero3d;
-        lidarTWrImu << VEC_FROM_ARRAY(config.extrinsicT_L_I);
-        lidarRWrImu << MAT_FROM_ARRAY(config.extrinsicR_L_I);
-
-        downSizeFilterSurf.setLeafSize(static_cast<float>(filterSizeSurf),
-                                       static_cast<float>(filterSizeSurf),
-                                       static_cast<float>(filterSizeSurf));
-        downSizeFilterMap.setLeafSize(static_cast<float>(filterSizeMap),
-                                      static_cast<float>(filterSizeMap),
-                                      static_cast<float>(filterSizeMap));
-
-        imuProcessor->set_extrinsic(lidarTWrImu, lidarRWrImu);
-        imuProcessor->set_gravity_norm(config.gravityNorm);
-        imuProcessor->set_gyr_cov(V3D(config.gyrCov, config.gyrCov, config.gyrCov));
-        imuProcessor->set_acc_cov(V3D(config.accCov, config.accCov, config.accCov));
-        imuProcessor->set_gyr_bias_cov(V3D(config.bGyrCov, config.bGyrCov, config.bGyrCov));
-        imuProcessor->set_acc_bias_cov(V3D(config.bAccCov, config.bAccCov, config.bAccCov));
-        imuProcessor->lidar_type = AVIA;
-        dynamicFilterController = std::make_unique<DynamicFilterController>();
-        std::string dynamicFilterError;
-        if(!dynamicFilterController->configure(
-               dynamicFilterConfigFromRuntime(config), &dynamicFilterError))
-            throw std::invalid_argument(dynamicFilterError);
-
-        double epsi[23] = {};
-        std::fill(epsi, epsi + 23, 0.001);
-        kf.init_dyn_share(get_f, df_dx, df_dw, hShareModel, config.maxIterations, epsi);
-        if (lidarOnly) {
-            statePoint.offset_T_L_I = lidarTWrImu;
-            statePoint.offset_R_L_I = SO3(lidarRWrImu);
-            kf.change_x(statePoint);
-
-            auto covariance = kf.get_P();
-            covariance.setIdentity();
-            covariance *= kLoFixedStateCov;
-            covariance.block<6, 6>(0, 0) =
-                Eigen::Matrix<double, 6, 6>::Identity() * kLoInitialPoseCov;
-            covariance.block<3, 3>(12, 12) =
-                Eigen::Matrix3d::Identity() * kLoInitialMotionCov;
-            covariance.block<3, 3>(15, 15) =
-                Eigen::Matrix3d::Identity() * kLoInitialMotionCov;
-            kf.change_P(covariance);
-        }
+    : config(runtimeConfig),
+      featsFromMap(new PointCloudXYZI()),
+      featsUndistort(new PointCloudXYZI()),
+      featsDownBody(new PointCloudXYZI()),
+      featsDownWorld(new PointCloudXYZI()),
+      normvec(new PointCloudXYZI()),
+      laserCloudOri(new PointCloudXYZI()),
+      corrNormvect(new PointCloudXYZI())
+{
+    lidarOnly = !config.imuEnabled && config.allowPureLidar;
     sam.downSizeFilterICP.setLeafSize(config.mappingSurfLeafSize,
                                       config.mappingSurfLeafSize,
                                       config.mappingSurfLeafSize);
-    sam.downSizeFilterSurroundingKeyPoses.setLeafSize(config.surroundingKeyframeDensity,
-                                                       config.surroundingKeyframeDensity,
-                                                       config.surroundingKeyframeDensity);
     sam.reconstructKdTree = config.reconstructKdTree;
+    filterSizeSurf = config.filterSizeSurfM;
+    downSizeFilterSurf.setLeafSize(static_cast<float>(filterSizeSurf),
+                                   static_cast<float>(filterSizeSurf),
+                                   static_cast<float>(filterSizeSurf));
+    dynamicFilterController = std::make_shared<DynamicFilterController>();
+    std::string dynamicFilterError;
+    if(!dynamicFilterController->configure(
+           dynamicFilterConfigFromRuntime(config), &dynamicFilterError))
+        throw std::invalid_argument(dynamicFilterError);
+
+    if (!lidarOnly && config.backendType == QStringLiteral("GENZ_LIO")) {
+        genz = std::make_unique<GenZOdometry>(config);
+        return;
+    }
+
+    localMap = std::make_unique<FastLioLocalMap>(config.filterSizeMapM);
+    imuProcessor = std::make_unique<ImuProcess>();
+    filterSizeMap = config.filterSizeMapM;
+    cubeLen = config.cubeSideLengthM;
+    detRange = static_cast<float>(config.detRangeM);
+    fovDeg = config.fovDegree;
+    fovDegUsed = (fovDeg + 10.0) > 179.9 ? 179.9 : (fovDeg + 10.0);
+    halfFovCos = std::cos(fovDegUsed * 0.5 * PI_M / 180.0);
+
+    xAxisPointBody = V3F(LIDAR_SP_LEN, 0.0f, 0.0f);
+    xAxisPointWorld = V3F(LIDAR_SP_LEN, 0.0f, 0.0f);
+    positionLast = Zero3d;
+    lidarTWrImu << VEC_FROM_ARRAY(config.extrinsicT_L_I);
+    lidarRWrImu << MAT_FROM_ARRAY(config.extrinsicR_L_I);
+
+    downSizeFilterMap.setLeafSize(static_cast<float>(filterSizeMap),
+                                  static_cast<float>(filterSizeMap),
+                                  static_cast<float>(filterSizeMap));
+
+    imuProcessor->set_extrinsic(lidarTWrImu, lidarRWrImu);
+    imuProcessor->set_gravity_norm(config.gravityNorm);
+    imuProcessor->set_gyr_cov(V3D(config.gyrCov, config.gyrCov, config.gyrCov));
+    imuProcessor->set_acc_cov(V3D(config.accCov, config.accCov, config.accCov));
+    imuProcessor->set_gyr_bias_cov(V3D(config.bGyrCov, config.bGyrCov, config.bGyrCov));
+    imuProcessor->set_acc_bias_cov(V3D(config.bAccCov, config.bAccCov, config.bAccCov));
+    imuProcessor->lidar_type = AVIA;
+
+    double epsi[23] = {};
+    std::fill(epsi, epsi + 23, 0.001);
+    kf.init_dyn_share(get_f, df_dx, df_dw, hShareModel, config.maxIterations, epsi);
+    if (lidarOnly) {
+        statePoint.offset_T_L_I = lidarTWrImu;
+        statePoint.offset_R_L_I = SO3(lidarRWrImu);
+        kf.change_x(statePoint);
+
+        auto covariance = kf.get_P();
+        covariance.setIdentity();
+        covariance *= kLoFixedStateCov;
+        covariance.block<6, 6>(0, 0) =
+            Eigen::Matrix<double, 6, 6>::Identity() * kLoInitialPoseCov;
+        covariance.block<3, 3>(12, 12) =
+            Eigen::Matrix3d::Identity() * kLoInitialMotionCov;
+        covariance.block<3, 3>(15, 15) =
+            Eigen::Matrix3d::Identity() * kLoInitialMotionCov;
+        kf.change_P(covariance);
+    }
 }
 
 namespace {
@@ -548,15 +553,8 @@ SlamDynamicPointLabel toSlamDynamicPointLabel(DynamicFilterReason reason)
     }
 }
 
-void collectRemovedPoints(FastLioAlgorithmState& state)
-{
-    PointVector pointsHistory;
-    state.ikdtree.acquire_removed_points(pointsHistory);
-}
-
 void laserMapFovSegment(FastLioAlgorithmState& state)
 {
-    state.cubNeedRemove.clear();
     pointBodyToWorld(state.xAxisPointBody, state.xAxisPointWorld, state.statePoint);
     const V3D posLiD = state.posLid;
     if (!state.localMapInitialized) {
@@ -581,33 +579,22 @@ void laserMapFovSegment(FastLioAlgorithmState& state)
         return;
     }
 
-    BoxPointType newLocalMapPoints = state.localMapPoints;
-    BoxPointType tmpBoxPoints;
+    auto& newLocalMapPoints = state.localMapPoints;
     const float moveDist = static_cast<float>(std::max((state.cubeLen - 2.0 * kMoveThreshold * state.detRange) * 0.5 * 0.9,
                                                        static_cast<double>(state.detRange * (kMoveThreshold - 1.0f))));
     for (int i = 0; i < 3; i++) {
-        tmpBoxPoints = state.localMapPoints;
         if (distToMapEdge[i][0] <= kMoveThreshold * state.detRange) {
             newLocalMapPoints.vertex_max[i] -= moveDist;
             newLocalMapPoints.vertex_min[i] -= moveDist;
-            tmpBoxPoints.vertex_min[i] = state.localMapPoints.vertex_max[i] - moveDist;
-            state.cubNeedRemove.push_back(tmpBoxPoints);
         } else if (distToMapEdge[i][1] <= kMoveThreshold * state.detRange) {
             newLocalMapPoints.vertex_max[i] += moveDist;
             newLocalMapPoints.vertex_min[i] += moveDist;
-            tmpBoxPoints.vertex_max[i] = state.localMapPoints.vertex_min[i] + moveDist;
-            state.cubNeedRemove.push_back(tmpBoxPoints);
         }
     }
-    state.localMapPoints = newLocalMapPoints;
-
-    collectRemovedPoints(state);
-    if (!state.cubNeedRemove.empty()) {
-        state.ikdtree.Delete_Point_Boxes(state.cubNeedRemove);
-    }
+    state.localMap->retain(state.localMapPoints);
 }
 
-void mapIncremental(FastLioAlgorithmState& state, PointVector& addedPoints)
+void mapIncremental(FastLioAlgorithmState& state)
 {
     PointVector pointToAdd;
     PointVector pointNoNeedDownsample;
@@ -648,11 +635,9 @@ void mapIncremental(FastLioAlgorithmState& state, PointVector& addedPoints)
         }
     }
 
-    state.ikdtree.Add_Points(pointToAdd, true);
-    state.ikdtree.Add_Points(pointNoNeedDownsample, false);
+    state.localMap->insert(pointToAdd, true);
+    state.localMap->insert(pointNoNeedDownsample, false);
 
-    addedPoints = pointToAdd;
-    addedPoints.insert(addedPoints.end(), pointNoNeedDownsample.begin(), pointNoNeedDownsample.end());
 }
 
 } // namespace
@@ -664,6 +649,7 @@ void FastLioAlgorithmState::hShareModel(state_ikfom& s, esekfom::dyn_share_datas
     state.corrNormvect->clear();
     state.totalResidual = 0.0;
 
+#pragma omp parallel for num_threads(state.config.numberOfCores) schedule(static)
     for (int i = 0; i < state.featsDownSize; i++) {
         PointType& pointBody = state.featsDownBody->points[static_cast<std::size_t>(i)];
         PointType& pointWorld = state.featsDownWorld->points[static_cast<std::size_t>(i)];
@@ -675,13 +661,11 @@ void FastLioAlgorithmState::hShareModel(state_ikfom& s, esekfom::dyn_share_datas
         pointWorld.z = static_cast<float>(pGlobal(2));
         pointWorld.intensity = pointBody.intensity;
 
-        std::vector<float> pointSearchSqDis(NUM_MATCH_POINTS);
         PointVector& pointsNear = state.nearestPoints[static_cast<std::size_t>(i)];
 
         if (ekfomData.converge) {
-            state.ikdtree.Nearest_Search(pointWorld, NUM_MATCH_POINTS, pointsNear, pointSearchSqDis);
-            state.pointSelectedSurf[static_cast<std::size_t>(i)] =
-                pointsNear.size() < NUM_MATCH_POINTS ? false : pointSearchSqDis[NUM_MATCH_POINTS - 1] <= 5;
+            state.localMap->nearest(pointWorld, pointsNear);
+            state.pointSelectedSurf[static_cast<std::size_t>(i)] = pointsNear.size() == NUM_MATCH_POINTS;
         }
 
         if (!state.pointSelectedSurf[static_cast<std::size_t>(i)]) {
@@ -764,7 +748,9 @@ SlamPose toSlamPose(const FastLioAlgorithmState& state, int64_t timestampNs)
     pose.poseFrame = QStringLiteral("slam_world");
     pose.hasCovariance = true;
 
-    const auto covariance = state.kf.get_P();
+    Eigen::Matrix<double, 6, 6> covariance;
+    if (state.genz) covariance = state.genz->covariance;
+    else covariance = state.kf.get_P().topLeftCorner<6, 6>();
     for (int i = 0; i < 6; i++) {
         const int k = i < 3 ? i + 3 : i - 3;
         pose.covariance[i * 6 + 0] = covariance(k, 3);
@@ -792,20 +778,6 @@ void appendTrajectoryOutput(FastLioAlgorithmState& state, SlamOutput* output, in
     output->newTrajectoryPoints.push_back(trajectoryPoint);
     ++state.trajectoryPointCount;
     output->trajectoryPointCount = state.trajectoryPointCount;
-
-    ++state.unoptimizedPoseFrameCount;
-    if (state.unoptimizedPoseFrameCount % 10 == 0) {
-        const V3D rotationVector(Log(state.statePoint.rot.toRotationMatrix()));
-        PointTypePose pose;
-        pose.x = static_cast<float>(state.statePoint.pos(0));
-        pose.y = static_cast<float>(state.statePoint.pos(1));
-        pose.z = static_cast<float>(state.statePoint.pos(2));
-        pose.roll = static_cast<float>(rotationVector(0));
-        pose.pitch = static_cast<float>(rotationVector(1));
-        pose.yaw = static_cast<float>(rotationVector(2));
-        pose.time = static_cast<double>(timestampNs) * kNsToSeconds;
-        state.sam.fastlioUnoptimizedCloudKeyPoses6D->push_back(pose);
-    }
 }
 
 void appendPublishedWorldFrameOutput(FastLioAlgorithmState& state, SlamOutput* output)
@@ -881,6 +853,8 @@ bool runDynamicFilter(FastLioAlgorithmState& state,
                       DynamicFilterResult* result,
                       QString* error)
 {
+    if (!state.config.dynamicFilterEnabled)
+        return true;
     if(state.config.dynamicFilterBackend == DynamicFilterBackend::FreeDOM)
         output->freeDomVoxelSizeM = static_cast<float>(
             std::ldexp(state.config.freeDom.subVoxelSizeM,
@@ -912,7 +886,7 @@ bool runDynamicFilter(FastLioAlgorithmState& state,
     filterFrame.worldFromLidar =
         filterFrame.worldFromBody * filterFrame.bodyFromLidar;
 
-    if(output != nullptr)
+    if(output && !state.config.publishWorldFrameCloud)
     {
         output->dynamicDetectionFrameWorldPoints.reserve(
             static_cast<int>(state.featsUndistort->points.size()));
@@ -1022,10 +996,6 @@ bool runDynamicFilter(FastLioAlgorithmState& state,
                              &output->freeDomDynamicVoxelPoints);
         assignSnapshotPoints(snapshot.raycastedVoxelCenters,
                              &output->freeDomRaycastedVoxelPoints);
-        assignSnapshotPoints(snapshot.freeVoxelCenters,
-                             &output->freeDomFreeVoxelPoints);
-        assignSnapshotPoints(snapshot.staticVoxelCenters,
-                             &output->freeDomStaticVoxelPoints);
         assignSnapshotPoints(snapshot.enhancedPoints,
                              &output->freeDomEnhancedPoints);
         output->freeDomDepthImage = QByteArray(
@@ -1049,15 +1019,10 @@ bool runDynamicFilter(FastLioAlgorithmState& state,
     {
         const FreeDomMapSnapshot& snapshot = *result->freeDomMapSnapshot;
         output->freeDomVoxelSizeM = snapshot.voxelSizeM;
-        assignSnapshotPoints(snapshot.staticPoints,
-                             &output->freeDomStaticMapPoints);
         assignSnapshotPoints(snapshot.staticVoxelCenters,
                              &output->freeDomStaticVoxelPoints);
         assignSnapshotPoints(snapshot.freeVoxelCenters,
                              &output->freeDomFreeVoxelPoints);
-        if(output->freeDomRaycastedVoxelPoints.isEmpty())
-            assignSnapshotPoints(snapshot.raycastedVoxelCenters,
-                                 &output->freeDomRaycastedVoxelPoints);
         output->freeDomMapSnapshotUpdated = true;
         output->freeDomSnapshotVersion = snapshot.version;
         state.emittedFreeDomMapSnapshotVersion = snapshot.version;
@@ -1070,9 +1035,13 @@ bool runDynamicFilter(FastLioAlgorithmState& state,
 void removeDynamicPointsFromBackendFrame(FastLioAlgorithmState& state,
                                          const DynamicFilterResult& result)
 {
-    if(!state.config.dynamicPointRemovalEnabled)
+    if(!state.config.dynamicFilterEnabled || !state.config.dynamicPointRemovalEnabled)
         return;
 
+    if (std::none_of(result.labels.begin(), result.labels.end(), [](const auto& label) { return label.dynamic; })) {
+        if (state.genz) state.genz->integrateStaticScan(*state.featsUndistort);
+        return;
+    }
     PointCloudXYZI::Ptr staticCloud(new PointCloudXYZI());
     staticCloud->points.reserve(state.featsUndistort->points.size());
     for(std::size_t index = 0; index < result.labels.size(); ++index)
@@ -1089,29 +1058,71 @@ void removeDynamicPointsFromBackendFrame(FastLioAlgorithmState& state,
     state.downSizeFilterSurf.filter(*state.featsDownBody);
     state.featsDownSize =
         static_cast<int>(state.featsDownBody->points.size());
+    if (state.genz) {
+        state.genz->integrateStaticScan(*state.featsUndistort);
+        return;
+    }
     state.featsDownWorld->resize(
         static_cast<std::size_t>(state.featsDownSize));
     state.nearestPoints.assign(
         static_cast<std::size_t>(state.featsDownSize), PointVector());
+#pragma omp parallel for num_threads(state.config.numberOfCores) schedule(static)
     for(int index = 0; index < state.featsDownSize; ++index)
     {
         pointBodyToWorld(
             &state.featsDownBody->points[static_cast<std::size_t>(index)],
             &state.featsDownWorld->points[static_cast<std::size_t>(index)],
             state.statePoint);
-        if(state.ikdtree.Root_Node != nullptr)
-        {
-            std::vector<float> pointSearchSqDis(NUM_MATCH_POINTS);
-            state.ikdtree.Nearest_Search(
-                state.featsDownWorld->points[static_cast<std::size_t>(index)],
-                NUM_MATCH_POINTS,
-                state.nearestPoints[static_cast<std::size_t>(index)],
-                pointSearchSqDis);
-        }
+        state.localMap->nearest(state.featsDownWorld->points[static_cast<std::size_t>(index)],
+                                state.nearestPoints[static_cast<std::size_t>(index)]);
     }
 }
 
-void fillRunningOutput(FastLioAlgorithmState& state, SlamOutput* output, int64_t timestampNs, double backendMs)
+template<class Points>
+void transformOutputPoints(Points& cloud, const Eigen::Matrix4f& transform)
+{
+    if (cloud.isEmpty()) return;
+    for (auto& p : cloud) {
+        const Eigen::Vector3f xyz = transform.topLeftCorner<3, 3>() * Eigen::Vector3f(p.x,p.y,p.z)
+                                    + transform.topRightCorner<3, 1>();
+        p.x = xyz.x();
+        p.y = xyz.y();
+        p.z = xyz.z();
+    }
+}
+
+void applyMapCorrection(const FastLioAlgorithmState& state, SlamOutput& output, bool poseOnly)
+{
+    if (!state.poseCorrectionEpoch || (!poseOnly && state.config.deterministicOfflineLoopClosure))
+        return;
+    const auto& correction = state.sam.mapFromOdom;
+    const auto t = output.currentPose.timestampNs;
+    const gtsam::Pose3 odom(gtsam::Rot3(state.statePoint.rot.toRotationMatrix()),
+                            gtsam::Point3(state.statePoint.pos));
+    auto& p = output.currentPose;
+    const auto pose = mapCorrection(correction.compose(odom), t);
+    p.tx = pose.tx; p.ty = pose.ty; p.tz = pose.tz;
+    p.qx = pose.qx; p.qy = pose.qy; p.qz = pose.qz; p.qw = pose.qw;
+    if (poseOnly) return;
+    output.publishedCorrection = mapCorrection(correction, t);
+    const Eigen::Matrix4f matrix = correction.matrix().cast<float>();
+    transformOutputPoints(output.publishedWorldFramePoints, matrix);
+    if (state.config.publishWorldFrameCloud && state.config.publishDenseFrameCloud && state.config.saveMap)
+        output.newGlobalMapPoints = output.publishedWorldFramePoints;
+    else
+        transformOutputPoints(output.newGlobalMapPoints, matrix);
+    transformOutputPoints(output.dynamicDetectionFrameWorldPoints, matrix);
+    transformOutputPoints(output.dynamicWorldFramePoints, matrix);
+    transformOutputPoints(output.freeDomScanVoxelPoints, matrix);
+    transformOutputPoints(output.freeDomDynamicVoxelPoints, matrix);
+    transformOutputPoints(output.freeDomFreeVoxelPoints, matrix);
+    transformOutputPoints(output.freeDomStaticVoxelPoints, matrix);
+    transformOutputPoints(output.freeDomRaycastedVoxelPoints, matrix);
+    transformOutputPoints(output.freeDomStaticMapPoints, matrix);
+    transformOutputPoints(output.freeDomEnhancedPoints, matrix);
+}
+
+void fillRunningOutput(FastLioAlgorithmState& state, SlamOutput* output, double backendMs)
 {
     if (output == nullptr) {
         return;
@@ -1122,12 +1133,22 @@ void fillRunningOutput(FastLioAlgorithmState& state, SlamOutput* output, int64_t
         : QString();
     output->imuHealthy = !state.lidarOnly;
     output->backendMs = backendMs;
-    output->mapPointCount = state.ikdtree.validnum();
+    output->mapPointCount = state.genz ? state.genz->voxelCount() : state.localMap->size();
     output->globalMapPointCount = state.globalMapPointCount;
     output->trajectoryPointCount = state.trajectoryPointCount;
-    output->poseCorrectionEpoch = state.poseCorrectionEpoch;
-    output->currentPose = toSlamPose(state, timestampNs);
-    output->currentPoseValid = true;
+    applyMapCorrection(state, *output, false);
+    if (state.dynamicFilterController->backend() == DynamicFilterBackend::FreeDOM) {
+        Eigen::Matrix4f transform = Eigen::Matrix4f::Identity();
+        if (!state.config.deterministicOfflineLoopClosure)
+            transform = state.sam.mapFromOdom.matrix().cast<float>();
+        output->freeDomExport = [controller = state.dynamicFilterController, transform](bool voxels) {
+            const auto snapshot = controller->freeDomSnapshot();
+            QVector<SlamPoint> points;
+            assignSnapshotPoints(voxels ? snapshot->staticVoxelCenters : snapshot->staticPoints, &points);
+            transformOutputPoints(points, transform);
+            return points;
+        };
+    }
     output->dynamicObjectStats.enabled = state.config.dynamicFilterEnabled;
     output->dynamicObjectStats.clusterEnabled =
         state.config.dynamicFilterEnabled &&
@@ -1164,7 +1185,7 @@ bool FastLioSlamBackend::start(const SlamRuntimeConfig& config, QString* error)
         return false;
     }
     if (!config_.imuEnabled && !config_.allowPureLidar) {
-        message_ = QStringLiteral("FAST_LIO requires IMU input.");
+        message_ = QStringLiteral("LIO requires IMU input.");
         status_ = SlamStatusCode::MissingImu;
         assignError(error, message_);
         return false;
@@ -1173,7 +1194,7 @@ bool FastLioSlamBackend::start(const SlamRuntimeConfig& config, QString* error)
     try {
         state_ = std::make_unique<FastLioState>(config_);
     } catch (const std::exception& exception) {
-        message_ = QStringLiteral("动态滤除后端初始化失败：%1")
+        message_ = QStringLiteral("SLAM 后端初始化失败：%1")
             .arg(QString::fromUtf8(exception.what()));
         status_ = SlamStatusCode::Failed;
         assignError(error, message_);
@@ -1222,7 +1243,7 @@ bool FastLioSlamBackend::processFrame(const SlamInputFrame& frame, SlamOutput* o
     const double startedAt = omp_get_wtime();
 
     if (!state_) {
-        message_ = QStringLiteral("FAST_LIO backend has not been started.");
+        message_ = QStringLiteral("SLAM backend has not been started.");
         status_ = SlamStatusCode::Failed;
         assignOutputStatus(output, status_, message_);
         assignError(error, message_);
@@ -1231,7 +1252,7 @@ bool FastLioSlamBackend::processFrame(const SlamInputFrame& frame, SlamOutput* o
 
     const bool lidarOnly = state_->lidarOnly;
     if (!lidarOnly && frame.imuSamples.isEmpty()) {
-        message_ = QStringLiteral("FAST_LIO requires IMU samples for every lidar frame.");
+        message_ = QStringLiteral("LIO requires IMU samples for every lidar frame.");
         status_ = SlamStatusCode::MissingImu;
         assignOutputStatus(output, status_, message_);
         assignError(error, message_);
@@ -1239,7 +1260,7 @@ bool FastLioSlamBackend::processFrame(const SlamInputFrame& frame, SlamOutput* o
     }
 
     if (!lidarOnly && !frame.hasCompleteImuCoverage) {
-        message_ = QStringLiteral("FAST_LIO requires IMU coverage through the lidar frame end.");
+        message_ = QStringLiteral("LIO requires IMU coverage through the lidar frame end.");
         status_ = SlamStatusCode::TimeSyncError;
         assignOutputStatus(output, status_, message_);
         assignError(error, message_);
@@ -1247,7 +1268,7 @@ bool FastLioSlamBackend::processFrame(const SlamInputFrame& frame, SlamOutput* o
     }
 
     if (!lidarOnly && !frame.hasPointOffsetTime) {
-        message_ = QStringLiteral("FAST_LIO requires per-point offset time.");
+        message_ = QStringLiteral("LIO requires per-point offset time.");
         status_ = SlamStatusCode::TimeSyncError;
         assignOutputStatus(output, status_, message_);
         assignError(error, message_);
@@ -1255,174 +1276,134 @@ bool FastLioSlamBackend::processFrame(const SlamInputFrame& frame, SlamOutput* o
     }
 
     FastLioState& state = *state_;
-    state.measures = toFastLioMeasureGroup(frame, state.config.blindMinRangeM, state.config.pointFilterNum);
-    state.currentFrameHasPointOffsetTime = frame.hasPointOffsetTime;
-
-    if (state.firstScan) {
-        state.firstLidarTime = state.measures.lidar_beg_time;
-        state.firstScan = false;
-        if (!state.lidarOnly) {
-            state.imuProcessor->first_lidar_time = state.firstLidarTime;
-            status_ = SlamStatusCode::InitializingImu;
-            assignOutputStatus(output, status_, QStringLiteral("FAST_LIO accepted first lidar frame; initializing IMU."));
+    if (state.genz) {
+        auto& genz = *state.genz;
+        try {
+            status_ = genz.process(frame, *state.featsUndistort, *state.featsDownBody);
+        } catch (const std::exception& e) {
+            message_ = QStringLiteral("GenZ-LIO: ") + QString::fromUtf8(e.what());
+            status_ = SlamStatusCode::Failed;
+            assignOutputStatus(output, status_, message_);
+            assignError(error, message_);
+            return false;
+        }
+        if (status_ != SlamStatusCode::Running) {
+            assignOutputStatus(output, status_, status_ == SlamStatusCode::InitializingImu
+                ? QStringLiteral("GenZ-LIO 正在初始化 IMU") : QStringLiteral("GenZ-LIO 跳过无效扫描"));
             assignError(error, QString());
             return true;
         }
-        state.statePoint = state.kf.get_x();
-        undistortWithoutImu(state);
-    } else if (state.lidarOnly) {
-        predictWithoutImu(state, frame.frameEndNs);
-        state.statePoint = state.kf.get_x();
-        undistortWithoutImu(state);
+        state.measures.lidar_end_time = frame.frameEndNs * kNsToSeconds;
+        state.statePoint.rot = SO3(genz.bodyPose.rotation());
+        state.statePoint.pos = genz.bodyPose.translation();
+        state.statePoint.offset_R_L_I = SO3(genz.bodyFromLidar.rotation());
+        state.statePoint.offset_T_L_I = genz.bodyFromLidar.translation();
+        state.effectiveFeatureNum = genz.matches;
+        state.featsDownSize = int(state.featsDownBody->size());
     } else {
-        state.imuProcessor->Process(state.measures, state.kf, state.featsUndistort);
-        state.statePoint = state.kf.get_x();
-    }
+        state.measures = toFastLioMeasureGroup(frame, state.config.blindMinRangeM, state.config.pointFilterNum);
+        state.currentFrameHasPointOffsetTime = frame.hasPointOffsetTime;
 
-    state.posLid = state.statePoint.pos + state.statePoint.rot * state.statePoint.offset_T_L_I;
-
-    if (state.featsUndistort->empty()) {
-        status_ = state.lidarOnly ? SlamStatusCode::Degraded : SlamStatusCode::InitializingImu;
-        assignOutputStatus(output,
-                           status_,
-                           state.lidarOnly
-                               ? QStringLiteral("FAST_LO received a lidar frame without usable points.")
-                               : QStringLiteral("FAST_LIO IMU initialization is still running."));
-        assignError(error, QString());
-        return true;
-    }
-
-    state.ekfInited = state.lidarOnly
-        ? state.hasLoReferencePose
-        : (state.measures.lidar_beg_time - state.firstLidarTime) >= kInitTime;
-    laserMapFovSegment(state);
-
-    state.downSizeFilterSurf.setInputCloud(state.featsUndistort);
-    state.downSizeFilterSurf.filter(*state.featsDownBody);
-    state.featsDownSize = static_cast<int>(state.featsDownBody->points.size());
-
-    if (state.ikdtree.Root_Node == nullptr) {
-        if (state.lidarOnly) {
-            commitLidarOnlyPose(state, frame.frameEndNs);
-        }
-        DynamicFilterResult dynamicResult;
-        QString dynamicFilterError;
-        if(!runDynamicFilter(state,
-                             output,
-                             frame.frameEndNs,
-                             &dynamicResult,
-                             &dynamicFilterError))
-        {
-            message_ = dynamicFilterError;
-            status_ = SlamStatusCode::Failed;
-            assignOutputStatus(output, status_, message_);
-            assignError(error, message_);
-            return false;
-        }
-        removeDynamicPointsFromBackendFrame(state, dynamicResult);
-        if (state.featsDownSize > kMinMapInitPoints) {
-            state.ikdtree.set_downsample_param(static_cast<float>(state.filterSizeMap));
-            state.featsDownWorld->resize(static_cast<std::size_t>(state.featsDownSize));
-            for (int i = 0; i < state.featsDownSize; i++) {
-                pointBodyToWorld(&(state.featsDownBody->points[static_cast<std::size_t>(i)]),
-                                 &(state.featsDownWorld->points[static_cast<std::size_t>(i)]),
-                                 state.statePoint);
+        if (state.firstScan) {
+            state.firstLidarTime = state.measures.lidar_beg_time;
+            state.firstScan = false;
+            if (!state.lidarOnly) {
+                state.imuProcessor->first_lidar_time = state.firstLidarTime;
+                status_ = SlamStatusCode::InitializingImu;
+                assignOutputStatus(output, status_, QStringLiteral("FAST_LIO accepted first lidar frame; initializing IMU."));
+                assignError(error, QString());
+                return true;
             }
-            state.ikdtree.Build(state.featsDownWorld->points);
+            state.statePoint = state.kf.get_x();
+            undistortWithoutImu(state);
+        } else if (state.lidarOnly) {
+            predictWithoutImu(state, frame.frameEndNs);
+            state.statePoint = state.kf.get_x();
+            undistortWithoutImu(state);
+        } else {
+            state.imuProcessor->Process(state.measures, state.kf, state.featsUndistort);
+            state.statePoint = state.kf.get_x();
         }
-        appendTrajectoryOutput(state, output, frame.frameEndNs);
-        appendPublishedWorldFrameOutput(state, output);
-        appendPublishedBodyFrameOutput(state, output);
-        appendGlobalMapOutput(state, output);
-        appendFastLioSamOutput(state, output);
-        fillRunningOutput(state, output, frame.frameEndNs, (omp_get_wtime() - startedAt) * 1000.0);
-        status_ = SlamStatusCode::Running;
-        assignError(error, QString());
-        return true;
-    }
 
-    if (state.featsDownSize < kMinMapInitPoints) {
-        if (state.lidarOnly) {
-            commitLidarOnlyPose(state, frame.frameEndNs);
+        state.posLid = state.statePoint.pos + state.statePoint.rot * state.statePoint.offset_T_L_I;
+
+        if (state.featsUndistort->empty()) {
+            status_ = state.lidarOnly ? SlamStatusCode::Degraded : SlamStatusCode::InitializingImu;
+            assignOutputStatus(output,
+                               status_,
+                               state.lidarOnly
+                                   ? QStringLiteral("FAST_LO received a lidar frame without usable points.")
+                                   : QStringLiteral("FAST_LIO IMU initialization is still running."));
+            assignError(error, QString());
+            return true;
         }
-        DynamicFilterResult dynamicResult;
-        QString dynamicFilterError;
-        if(!runDynamicFilter(state,
-                             output,
-                             frame.frameEndNs,
-                             &dynamicResult,
-                             &dynamicFilterError))
-        {
-            message_ = dynamicFilterError;
-            status_ = SlamStatusCode::Failed;
-            assignOutputStatus(output, status_, message_);
-            assignError(error, message_);
-            return false;
+
+        state.ekfInited = state.lidarOnly
+            ? state.hasLoReferencePose
+            : (state.measures.lidar_beg_time - state.firstLidarTime) >= kInitTime;
+        laserMapFovSegment(state);
+
+        state.downSizeFilterSurf.setInputCloud(state.featsUndistort);
+        state.downSizeFilterSurf.filter(*state.featsDownBody);
+        state.featsDownSize = static_cast<int>(state.featsDownBody->points.size());
+        if (state.localMap->size() && state.featsDownSize >= kMinMapInitPoints) {
+            state.normvec->resize(static_cast<std::size_t>(state.featsDownSize));
+            state.featsDownWorld->resize(static_cast<std::size_t>(state.featsDownSize));
+            state.nearestPoints.resize(state.featsDownSize);
+            state.pointSelectedSurf.assign(static_cast<std::size_t>(state.featsDownSize), true);
+            state.resLast.assign(static_cast<std::size_t>(state.featsDownSize), -1000.0f);
+
+            double solveHTime = 0.0;
+            activeFastLioState = &state;
+            state.kf.update_iterated_dyn_share_modified(kLaserPointCov, solveHTime);
+            activeFastLioState = nullptr;
+
+            state.statePoint = state.kf.get_x();
         }
-        removeDynamicPointsFromBackendFrame(state, dynamicResult);
-        appendTrajectoryOutput(state, output, frame.frameEndNs);
-        appendPublishedWorldFrameOutput(state, output);
-        appendPublishedBodyFrameOutput(state, output);
-        appendGlobalMapOutput(state, output);
-        appendFastLioSamOutput(state, output);
-        fillRunningOutput(state, output, frame.frameEndNs, (omp_get_wtime() - startedAt) * 1000.0);
-        status_ = SlamStatusCode::Running;
-        assignError(error, QString());
-        return true;
+        if (state.lidarOnly) commitLidarOnlyPose(state, frame.frameEndNs);
+        state.posLid = state.statePoint.pos + state.statePoint.rot * state.statePoint.offset_T_L_I;
     }
-
-    state.normvec->resize(static_cast<std::size_t>(state.featsDownSize));
-    state.featsDownWorld->resize(static_cast<std::size_t>(state.featsDownSize));
-    state.nearestPoints.assign(static_cast<std::size_t>(state.featsDownSize), PointVector());
-    state.pointSelectedSurf.assign(static_cast<std::size_t>(state.featsDownSize), true);
-    state.resLast.assign(static_cast<std::size_t>(state.featsDownSize), -1000.0f);
-
-    double solveHTime = 0.0;
-    activeFastLioState = &state;
-    state.kf.update_iterated_dyn_share_modified(kLaserPointCov, solveHTime);
-    activeFastLioState = nullptr;
-
-    state.statePoint = state.kf.get_x();
-    if (state.lidarOnly) {
-        commitLidarOnlyPose(state, frame.frameEndNs);
-    }
-    state.eulerCur = SO3ToEuler(state.statePoint.rot);
-    state.posLid = state.statePoint.pos + state.statePoint.rot * state.statePoint.offset_T_L_I;
 
     DynamicFilterResult dynamicResult;
-    QString dynamicFilterError;
-    if(!runDynamicFilter(state,
-                         output,
-                         frame.frameEndNs,
-                         &dynamicResult,
-                         &dynamicFilterError))
-    {
-        message_ = dynamicFilterError;
+    if (!runDynamicFilter(state, output, frame.frameEndNs, &dynamicResult, &message_)) {
         status_ = SlamStatusCode::Failed;
         assignOutputStatus(output, status_, message_);
         assignError(error, message_);
         return false;
     }
     removeDynamicPointsFromBackendFrame(state, dynamicResult);
-
-    getCurPose(state);
-    saveKeyFramesAndFactor(state);
-    if (state.config.loopClosureEnableFlag &&
-        state.config.deterministicOfflineLoopClosure &&
-        performDeterministicLoopClosure(state, false)) {
-        flushPendingLoopFactors(state);
+    if (!state.genz) {
+        if (!state.localMap->size()) {
+            if (state.featsDownSize > kMinMapInitPoints) {
+                state.featsDownWorld->resize(static_cast<std::size_t>(state.featsDownSize));
+                for (int i = 0; i < state.featsDownSize; i++) {
+                    pointBodyToWorld(&(state.featsDownBody->points[static_cast<std::size_t>(i)]),
+                                     &(state.featsDownWorld->points[static_cast<std::size_t>(i)]),
+                                     state.statePoint);
+                }
+                state.localMap->rebuild(state.featsDownWorld->points);
+            }
+        } else if (state.featsDownSize >= kMinMapInitPoints) {
+            mapIncremental(state);
+        }
     }
-    correctPoses(state);
 
-    PointVector addedPoints;
-    mapIncremental(state, addedPoints);
+    if (state.config.loopClosureEnableFlag) {
+        getCurPose(state);
+        saveKeyFramesAndFactor(state);
+        correctPoses(state);
+        if (state.config.deterministicOfflineLoopClosure &&
+            performDeterministicLoopClosure(state, false)) {
+            flushPendingLoopFactors(state);
+        }
+    }
 
     appendTrajectoryOutput(state, output, frame.frameEndNs);
     appendPublishedWorldFrameOutput(state, output);
     appendPublishedBodyFrameOutput(state, output);
     appendGlobalMapOutput(state, output);
     appendFastLioSamOutput(state, output);
-    fillRunningOutput(state, output, frame.frameEndNs, (omp_get_wtime() - startedAt) * 1000.0);
+    fillRunningOutput(state, output, (omp_get_wtime() - startedAt) * 1000.0);
     status_ = SlamStatusCode::Running;
     assignError(error, QString());
     return true;
@@ -1431,7 +1412,7 @@ bool FastLioSlamBackend::processFrame(const SlamInputFrame& frame, SlamOutput* o
 bool FastLioSlamBackend::finalize(SlamOutput* output, QString* error)
 {
     if (!state_) {
-        assignError(error, QStringLiteral("FAST_LIO backend has not been started."));
+        assignError(error, QStringLiteral("SLAM backend has not been started."));
         return false;
     }
 
@@ -1450,13 +1431,26 @@ bool FastLioSlamBackend::finalize(SlamOutput* output, QString* error)
         }
         flushPendingLoopFactors(*state_);
     }
-    if (output != nullptr && output->currentPoseValid) {
+    if (output && output->currentPoseValid) {
         output->currentPose = toSlamPose(*state_, output->currentPose.timestampNs);
+        applyMapCorrection(*state_, *output, true);
     }
-    state_->optimizedTrajectoryResetPending = true;
+    state_->optimizedTrajectoryResetPending = state_->config.loopClosureEnableFlag && !state_->optimizedPath.isEmpty();
     state_->pendingOptimizedTrajectory = state_->optimizedPath;
-    state_->optimizedGlobalMapResetPending = true;
     appendFastLioSamOutput(*state_, output);
+    if (output && state_->dynamicFilterController->backend() == DynamicFilterBackend::FreeDOM) {
+        const auto snapshot = state_->dynamicFilterController->freeDomSnapshot(true);
+        output->freeDomExport = {};
+        output->freeDomMapSnapshotUpdated = true;
+        output->freeDomVoxelSizeM = snapshot->voxelSizeM;
+        assignSnapshotPoints(snapshot->staticPoints, &output->freeDomStaticMapPoints);
+        assignSnapshotPoints(snapshot->staticVoxelCenters, &output->freeDomStaticVoxelPoints);
+        assignSnapshotPoints(snapshot->freeVoxelCenters, &output->freeDomFreeVoxelPoints);
+        const auto transform = state_->sam.mapFromOdom.matrix().cast<float>().eval();
+        transformOutputPoints(output->freeDomStaticMapPoints, transform);
+        transformOutputPoints(output->freeDomStaticVoxelPoints, transform);
+        transformOutputPoints(output->freeDomFreeVoxelPoints, transform);
+    }
     assignError(error, QString());
     return true;
 }
@@ -1488,6 +1482,26 @@ FastLioPredictionState FastLioSlamBackend::predictionState(int64_t timestampNs) 
     result.orientation[1] = state_->statePoint.rot.coeffs()[1];
     result.orientation[2] = state_->statePoint.rot.coeffs()[2];
     result.orientation[3] = state_->statePoint.rot.coeffs()[3];
-    result.accelerationScale = state_->lidarOnly ? 1.0 : state_->imuProcessor->acceleration_scale();
+    if (state_->genz) {
+        const auto& g = *state_->genz;
+        for (int i = 0; i < 3; ++i) {
+            result.velocity[i] = g.velocity[i];
+            result.gyroBias[i] = g.gyroBias[i];
+            result.accelBias[i] = g.accelBias[i];
+            result.gravity[i] = g.gravity[i];
+        }
+        result.accelerationScale = g.accelerationScale;
+    } else if (!state_->lidarOnly) {
+        result.accelerationScale = state_->imuProcessor->acceleration_scale();
+    }
+    if (state_->poseCorrectionEpoch && !state_->config.deterministicOfflineLoopClosure) {
+        const auto& correction = state_->sam.mapFromOdom;
+        Eigen::Map<Eigen::Vector3d> position(result.position), velocity(result.velocity), gravity(result.gravity);
+        Eigen::Map<Eigen::Quaterniond> orientation(result.orientation);
+        position = correction.transformFrom(gtsam::Point3(position));
+        velocity = correction.rotation().rotate(velocity);
+        gravity = correction.rotation().rotate(gravity);
+        orientation = correction.rotation().toQuaternion() * orientation;
+    }
     return result;
 }

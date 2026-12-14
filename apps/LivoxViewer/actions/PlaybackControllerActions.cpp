@@ -1232,8 +1232,7 @@ void LivoxViewerWindow::updateSlamControlBarUi()
     }
     if (slamControlModeCombo) {
         QSignalBlocker blocker(slamControlModeCombo);
-        slamControlModeCombo->setCurrentIndex(
-            slamRuntimeConfig.allowPureLidar && !slamRuntimeConfig.imuEnabled ? 1 : 0);
+        slamControlModeCombo->setCurrentIndex(slamControlModeCombo->findData(slamRuntimeConfig.backendType));
         slamControlModeCombo->setEnabled(!active);
         slamControlModeCombo->setToolTip(active
                                              ? QStringLiteral("SLAM 运行中不能切换 LIO/LO 模式")

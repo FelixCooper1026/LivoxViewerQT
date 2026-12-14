@@ -157,15 +157,7 @@ void LivoxViewerWindow::updatePointCloudLegend()
 
 void LivoxViewerWindow::recolorPointCloudViews()
 {
-    PointCloudColorizer::Config colorConfig;
-    colorConfig.mode = effectiveColorMode();
-    colorConfig.reflectivityColorScale = reflectivityColorScale;
-    colorConfig.solidColor = solidColor;
-    colorConfig.lineColors = lineColors;
-    colorConfig.distanceColorMin = distanceLegendMin;
-    colorConfig.distanceColorMax = distanceLegendMax;
-    colorConfig.elevationColorMin = elevationLegendMin;
-    colorConfig.elevationColorMax = elevationLegendMax;
+    const auto colorConfig = pointCloudColorConfig();
     const QVector<QColor> reflectivityColors =
         PointCloudColorizer::reflectivityColorScaleStops(reflectivityColorScale);
     const QVector<QColor> elevationColors = PointCloudColorizer::elevationColorScaleStops();

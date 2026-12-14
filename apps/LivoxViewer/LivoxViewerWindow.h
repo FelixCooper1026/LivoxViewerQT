@@ -79,9 +79,12 @@
 #include "Lvx2PlaybackController.h"
 #include "PlaybackSource.h"
 #include "PointCloudFrame.h"
+#include "PointCloudColorizer.h"
+#include "PointCloudFilter.h"
 #include "PointCloudView.h"
 #include "Core/SlamRuntimeConfig.h"
 #include "Core/SlamTypes.h"
+#include "Core/SlamMapSegment.h"
 #include "Export/SlamTrajectoryExport.h"
 #include "Io/LiveLidarSlamSource.h"
 #include "state/CaptureSessionState.h"
@@ -242,7 +245,6 @@ private:
     bool isSlamPointCloudTab(int tabId) const;
     void submitSlamOutputsForUi(const QVector<SlamOutput>& outputs);
     void appendSlamWorldFramePoints(const SlamOutput& output, bool refreshDisplay = true);
-    void correctSlamWorldPointSegments(const QVector<SlamTrajectoryPoint>& optimizedTrajectory);
     void refreshSlamWorldPointCloud();
     void clearSlamWorldPointCloud();
     void finishSlamWorkerUi();
@@ -293,6 +295,8 @@ private:
     // 点云处理
     void decodePointCloudPacket(uint32_t handle, uint8_t dev_type, const LivoxLidarEthernetPacket* packet);
     void resetRealtimePointCloudWindow();
+    PointCloudColorizer::Config pointCloudColorConfig() const;
+    PointCloudFilter::Config pointCloudFilterConfig() const;
     void applyPointCloudPipeline(PointCloudFrame& frame, PointCloudView* targetView = nullptr);
     bool loadLvxPlaybackFile(const QString& filePath);
     bool loadLvx2PlaybackFile(const QString& filePath);
@@ -487,12 +491,7 @@ private:
         Rosbag,
         Lvx
     };
-    struct SlamWorldPointSegment {
-        int64_t timestampNs = 0;
-        int poseCorrectionEpoch = 0;
-        SlamPose pose;
-        QVector<PointCloudPoint> points;
-    };
+    using SlamWorldPointSegment = SlamMapSegment;
     SlamInputMode slamInputMode = SlamInputMode::Offline;
     SlamReplayMode slamReplayMode = SlamReplayMode::Timed;
     SlamOfflineSourceKind slamOfflineSourceKind = SlamOfflineSourceKind::None;

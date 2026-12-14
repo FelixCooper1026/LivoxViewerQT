@@ -20,6 +20,8 @@ public:
     void destroy();
 
     bool beginScene(const QSize& framebufferSize);
+    bool beginPointHistory(bool append);
+    void endPointHistory();
     void composite(GLuint targetFramebuffer,
                    const QSize& targetSize,
                    const PointCloudEdlConfig& config,
@@ -49,10 +51,14 @@ private:
     bool recreateFramebuffer(const QSize& size);
     void drawFullscreenTriangle();
 
+    GLuint m_historyFramebuffer = 0;
+    GLuint m_historyColor = 0;
+    GLuint m_historyDepth = 0;
     GLuint m_sceneFramebuffer = 0;
     GLuint m_sceneColorTexture = 0;
     GLuint m_sceneDepthTexture = 0;
     std::array<ScalePass, 3> m_scalePasses;
+    QOpenGLShaderProgram* m_historyProgram = nullptr;
     QOpenGLShaderProgram* m_shadeProgram = nullptr;
     QOpenGLShaderProgram* m_bilateralProgram = nullptr;
     QOpenGLShaderProgram* m_mixProgram = nullptr;

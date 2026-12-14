@@ -20,6 +20,7 @@ enum class DynamicObjectLabel : uint8_t {
 };
 
 struct DynamicObjectDetectorConfig {
+    int workerThreads = 1;
     double horizontalResolutionRad = 0.005;
     double verticalResolutionRad = 0.01;
     double verticalFovDownDeg = -7.0;
@@ -204,8 +205,8 @@ private:
         const PixelProjection& projection,
         double horizontalThresholdRad,
         double verticalThresholdRad) const;
-    bool detectCase2(const std::shared_ptr<HistoricalPoint>& point);
-    bool detectCase3(const std::shared_ptr<HistoricalPoint>& point);
+    bool detectCase2(const std::shared_ptr<HistoricalPoint>& point, const PixelProjection& projection) const;
+    bool detectCase3(const std::shared_ptr<HistoricalPoint>& point, const PixelProjection& projection) const;
     bool case2Enter(const HistoricalPoint& point,
                     const PixelProjection& projection,
                     const DepthMap& map) const;

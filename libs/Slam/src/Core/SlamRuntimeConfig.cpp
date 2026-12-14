@@ -311,6 +311,11 @@ void loadSlamRuntimeConfigValues(const QSettings& settings, const QString& prefi
 {
     config.imuEnabled = settings.value(key(prefix, QStringLiteral("imuEnabled")), config.imuEnabled).toBool();
     config.allowPureLidar = settings.value(key(prefix, QStringLiteral("allowPureLidar")), config.allowPureLidar).toBool();
+    const auto engine = settings.value(key(prefix, QStringLiteral("backendType"))).toString();
+    if (!config.imuEnabled && config.allowPureLidar)
+        config.backendType = QStringLiteral("FAST_LO");
+    else if (engine == QStringLiteral("GENZ_LIO"))
+        config.backendType = engine;
     config.lidarToImuTimeOffsetNs = settings.value(key(prefix, QStringLiteral("lidarToImuTimeOffsetNs")),
                                                    qlonglong(config.lidarToImuTimeOffsetNs)).toLongLong();
     config.gravityNorm = validPositiveDouble(
@@ -845,7 +850,6 @@ SlamRuntimeConfig loadSlamRuntimeConfig(const QSettings& settings, const QString
     }
 
     SlamRuntimeConfig config;
-    config.backendType = settings.value(key(prefix, QStringLiteral("backendType")), config.backendType).toString();
     config.lidarModel = settings.value(key(prefix, QStringLiteral("lidarModel")), config.lidarModel).toString();
     applySlamLidarTemplateDefaults(config, selectedTemplate);
     loadSlamRuntimeConfigValues(settings, prefix, config);
@@ -858,7 +862,6 @@ SlamRuntimeConfig loadSlamRuntimeConfigForTemplate(const QSettings& settings,
                                                    SlamLidarTemplate lidarTemplate)
 {
     SlamRuntimeConfig config;
-    config.backendType = settings.value(key(prefix, QStringLiteral("backendType")), config.backendType).toString();
     config.lidarModel = settings.value(key(prefix, QStringLiteral("lidarModel")), config.lidarModel).toString();
     applySlamLidarTemplateDefaults(config, lidarTemplate);
     const QString tPrefix = templateConfigPrefix(prefix, lidarTemplate);

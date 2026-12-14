@@ -156,8 +156,9 @@ QWidget* LivoxViewerWindow::createSlamControlBar(QWidget* parent)
     slamControlTemplateCombo->addItem(slamLidarTemplateDisplayName(SlamLidarTemplate::Custom),
                                       static_cast<int>(SlamLidarTemplate::Custom));
     slamControlModeCombo = new QComboBox(slamControlBar);
-    slamControlModeCombo->addItem(QStringLiteral("LIO 模式"), 0);
-    slamControlModeCombo->addItem(QStringLiteral("LO 模式"), 1);
+    slamControlModeCombo->addItem(QStringLiteral("FAST-LIO"), QStringLiteral("FAST_LIO"));
+    slamControlModeCombo->addItem(QStringLiteral("GenZ-LIO"), QStringLiteral("GENZ_LIO"));
+    slamControlModeCombo->addItem(QStringLiteral("FAST-LO"), QStringLiteral("FAST_LO"));
     slamProgressBar = new QProgressBar(slamControlBar);
     slamProgressBar->setRange(0, 1);
     slamProgressBar->setValue(0);

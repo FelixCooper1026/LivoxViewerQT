@@ -37,7 +37,23 @@ PointCloudPoint toPointCloudPoint(const SlamPoint& point)
     return out;
 }
 
-PointCloudExport::Bounds calculateBounds(const QVector<SlamPoint>& points)
+template<class Writer>
+bool visitPoints(const SlamMapSnapshot& snapshot, Writer write)
+{
+    for (const auto& segment : snapshot.segments) {
+        for (const auto& p : segment.points) {
+            auto point = toPointCloudPoint(p);
+            const auto xyz = segment.correction.map(QVector3D(p.x, p.y, p.z));
+            point.x = xyz.x();
+            point.y = xyz.y();
+            point.z = xyz.z();
+            if (!write(point)) return false;
+        }
+    }
+    return true;
+}
+
+PointCloudExport::Bounds calculateBounds(const SlamMapSnapshot& points)
 {
     if (points.isEmpty()) {
         return {};
@@ -46,18 +62,19 @@ PointCloudExport::Bounds calculateBounds(const QVector<SlamPoint>& points)
     PointCloudExport::Bounds bounds;
     bounds.minX = bounds.minY = bounds.minZ = std::numeric_limits<double>::max();
     bounds.maxX = bounds.maxY = bounds.maxZ = -std::numeric_limits<double>::max();
-    for (const SlamPoint& point : points) {
+    visitPoints(points, [&](const PointCloudPoint& point) {
         bounds.minX = std::min(bounds.minX, double(point.x));
         bounds.minY = std::min(bounds.minY, double(point.y));
         bounds.minZ = std::min(bounds.minZ, double(point.z));
         bounds.maxX = std::max(bounds.maxX, double(point.x));
         bounds.maxY = std::max(bounds.maxY, double(point.y));
         bounds.maxZ = std::max(bounds.maxZ, double(point.z));
-    }
+        return true;
+    });
     return bounds;
 }
 
-bool savePcd(const QString& filePath, const QVector<SlamPoint>& points, QString* error)
+bool savePcd(const QString& filePath, const SlamMapSnapshot& points, QString* error)
 {
     QFile file(filePath);
     if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
@@ -68,17 +85,15 @@ bool savePcd(const QString& filePath, const QVector<SlamPoint>& points, QString*
         assignError(error, QStringLiteral("写入 PCD 文件头失败。"));
         return false;
     }
-    for (const SlamPoint& point : points) {
-        if (!PointCloudExport::writePcdPoint(file, toPointCloudPoint(point))) {
-            assignError(error, QStringLiteral("写入 PCD 点数据失败。"));
-            return false;
-        }
+    if (!visitPoints(points, [&](const auto& p) { return PointCloudExport::writePcdPoint(file, p); })) {
+        assignError(error, QStringLiteral("写入 PCD 点数据失败。"));
+        return false;
     }
     assignError(error, QString());
     return true;
 }
 
-bool saveLas(const QString& filePath, const QVector<SlamPoint>& points, QString* error)
+bool saveLas(const QString& filePath, const SlamMapSnapshot& points, QString* error)
 {
     if (qulonglong(points.size()) > qulonglong(std::numeric_limits<quint32>::max())) {
         assignError(error, QStringLiteral("LAS 1.2 点数超过 32 位上限，无法导出。"));
@@ -96,11 +111,9 @@ bool saveLas(const QString& filePath, const QVector<SlamPoint>& points, QString*
         assignError(error, QStringLiteral("写入 LAS 文件头失败。"));
         return false;
     }
-    for (const SlamPoint& point : points) {
-        if (!PointCloudExport::writeLasPoint(file, toPointCloudPoint(point))) {
-            assignError(error, QStringLiteral("写入 LAS 点数据失败。"));
-            return false;
-        }
+    if (!visitPoints(points, [&](const auto& p) { return PointCloudExport::writeLasPoint(file, p); })) {
+        assignError(error, QStringLiteral("写入 LAS 点数据失败。"));
+        return false;
     }
     assignError(error, QString());
     return true;
@@ -109,6 +122,11 @@ bool saveLas(const QString& filePath, const QVector<SlamPoint>& points, QString*
 } // namespace
 
 bool save(const QString& filePath, const QVector<SlamPoint>& points, Format format, QString* error)
+{
+    return save(filePath, SlamMapSnapshot{{SlamMapSegment{0, points, {}, {}}}, points.size()}, format, error);
+}
+
+bool save(const QString& filePath, const SlamMapSnapshot& points, Format format, QString* error)
 {
     if (points.isEmpty()) {
         assignError(error, QStringLiteral("完整全局地图为空，无法导出。"));

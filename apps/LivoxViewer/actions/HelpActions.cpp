@@ -107,7 +107,7 @@ void LivoxViewerWindow::createHelpActions()
         titleFont.setBold(true);
         titleLabel->setFont(titleFont);
         QLabel* descriptionLabel = createAboutMutedLabel(
-            QStringLiteral("集 Livox 设备接入、点云查看、参数调试、数据采集、离线回放、ROSbag 解析与 FAST_LIO SLAM 于一体的桌面工具。"),
+            QStringLiteral("集 Livox 设备接入、点云查看、参数调试、数据采集、离线回放、ROSbag 解析与 FAST-LIO、GenZ-LIO 建图 于一体的桌面工具。"),
             infoFrame);
         titleLayout->addWidget(titleLabel);
         titleLayout->addWidget(descriptionLabel);

@@ -37,7 +37,7 @@ void LivoxViewerWindow::resetRealtimePointCloudWindow()
     }
 }
 
-void LivoxViewerWindow::applyPointCloudPipeline(PointCloudFrame& frame, PointCloudView* targetView)
+PointCloudColorizer::Config LivoxViewerWindow::pointCloudColorConfig() const
 {
     PointCloudColorizer::Config colorConfig;
     colorConfig.mode = effectiveColorMode();
@@ -48,6 +48,17 @@ void LivoxViewerWindow::applyPointCloudPipeline(PointCloudFrame& frame, PointClo
     colorConfig.distanceColorMax = distanceLegendMax;
     colorConfig.elevationColorMin = elevationLegendMin;
     colorConfig.elevationColorMax = elevationLegendMax;
+    return colorConfig;
+}
+
+PointCloudFilter::Config LivoxViewerWindow::pointCloudFilterConfig() const
+{
+    return {filterState.showNoisePoints, filterState.removeNoisePoints, filterState.noiseFilterTags};
+}
+
+void LivoxViewerWindow::applyPointCloudPipeline(PointCloudFrame& frame, PointCloudView* targetView)
+{
+    const auto colorConfig = pointCloudColorConfig();
 
     const PointCloudPipelineLegend legend = PointCloudColorizer::apply(frame.points, colorConfig);
     PointCloudView* legendView = targetView ? targetView : pointCloudView;
@@ -65,11 +76,7 @@ void LivoxViewerWindow::applyPointCloudPipeline(PointCloudFrame& frame, PointClo
                                          : QVector<QColor>()));
     }
 
-    PointCloudFilter::Config filterConfig;
-    filterConfig.showNoisePoints = filterState.showNoisePoints;
-    filterConfig.removeNoisePoints = filterState.removeNoisePoints;
-    filterConfig.noiseTags = filterState.noiseFilterTags;
-    frame.points = PointCloudFilter::apply(frame.points, filterConfig);
+    frame.points = PointCloudFilter::apply(frame.points, pointCloudFilterConfig());
 }
 
 void LivoxViewerWindow::onRenderTick()

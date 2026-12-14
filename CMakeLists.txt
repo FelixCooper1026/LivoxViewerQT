@@ -242,12 +242,39 @@ else()
     target_link_libraries(dynamic_filter PUBLIC freedom_core Qt5::Core)
 endif()
 target_compile_features(dynamic_filter PUBLIC cxx_std_17)
+target_link_libraries(dynamic_filter PRIVATE OpenMP::OpenMP_CXX)
 
 if(MSVC)
     target_compile_options(freedom_core PRIVATE /utf-8)
     target_compile_options(dynamic_filter PRIVATE /utf-8)
     target_compile_definitions(freedom_core PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN)
     target_compile_definitions(dynamic_filter PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN)
+endif()
+
+# Keep the two upstream IKFoM versions private to their translation units.
+set(GENZ_ROOT libs/Slam/third_party/genz_lio)
+add_library(genz_lio STATIC
+    libs/Slam/src/Backends/GenZLio/GenZOdometry.cpp
+    ${GENZ_ROOT}/core/GenZLIO.cpp
+    ${GENZ_ROOT}/core/Downsample.cpp
+    ${GENZ_ROOT}/core/HybridMetricUpdate.cpp
+    ${GENZ_ROOT}/core/ImuProcessor.cpp
+    ${GENZ_ROOT}/core/Preprocessor.cpp
+    ${GENZ_ROOT}/core/ScaleAwareVoxelizer.cpp
+    ${GENZ_ROOT}/core/StateTransforms.cpp
+    ${GENZ_ROOT}/core/VoxelMap.cpp
+    ${GENZ_ROOT}/core/VoxelPrunedSearch.cpp
+)
+target_include_directories(genz_lio PRIVATE
+    ${GENZ_ROOT} ${GENZ_ROOT}/3rdparty ${SLAM_EIGEN_INCLUDE_DIR} ${BOOST_ROOT}
+    libs/Slam/include libs/DynamicFilter/include libs/FreeDOM/include
+    ${SLAM_FAST_LIO_COMPAT_ROOT}/include)
+target_compile_definitions(genz_lio PRIVATE BOOST_BIND_GLOBAL_PLACEHOLDERS
+    MTK=GenZMTK esekfom=GenZEsekfom)
+target_link_libraries(genz_lio PRIVATE OpenMP::OpenMP_CXX Qt${QT_VERSION_MAJOR}::Core)
+if(MSVC)
+    target_compile_options(genz_lio PRIVATE /MP /utf-8 /bigobj)
+    target_compile_definitions(genz_lio PRIVATE _USE_MATH_DEFINES NOMINMAX)
 endif()
 
 set(SLAM_FAST_LIO_SAM_SOURCES
@@ -379,7 +406,7 @@ set(SOURCES
     ${SLAM_FAST_LIO_SAM_SOURCES}
     libs/Slam/src/Export/SlamMapExport.cpp
     libs/Slam/src/Export/SlamTrajectoryExport.cpp
-    libs/Slam/third_party/fast_lio/include/ikd-Tree/ikd_Tree.cpp
+    libs/Slam/src/Backends/FastLio/FastLioLocalMap.cpp
     libs/Slam/src/Io/LiveLidarSlamSource.cpp
     libs/Slam/src/Io/LvxSlamSource.cpp
     libs/Slam/src/Io/PcapSlamSource.cpp
@@ -719,6 +746,7 @@ target_link_libraries(LivoxViewerQT PRIVATE
     third_party_lz4
     mcap_reader_support
     gtsam
+    genz_lio
     dynamic_filter
 )
 if(WIN32 AND EXISTS "${SLAM_OPENCV_ROOT}/build/x64/vc16/bin")
@@ -760,6 +788,7 @@ elseif(IS_WINDOWS)
     target_link_libraries(LivoxViewerQT PRIVATE
         ws2_32  # Windows Socket库
         winmm   # Windows多媒体库
+        shell32
     )
 
     set(NPCAP_SDK_DIR "${THIRD_PARTY_ROOT}/npcap-sdk-1.16")
@@ -783,6 +812,8 @@ endif()
 
 set(SLAM_REPLAY_TOOL_SOURCES
     tools/SlamReplayTool/main.cpp
+    tools/SlamReplayTool/LocalMapTest.cpp
+    libs/LivoxCore/src/LidarParameterService.cpp
     libs/Lvx/src/LvxReader.cpp
     libs/Lvx/src/LvxPointParser.cpp
     libs/Lvx2/src/Lvx2Reader.cpp
@@ -801,7 +832,7 @@ set(SLAM_REPLAY_TOOL_SOURCES
     libs/Slam/src/Io/PcapSlamSource.cpp
     libs/Slam/src/Io/RosbagSlamSource.cpp
     libs/Slam/src/Io/LvxSlamSource.cpp
-    libs/Slam/third_party/fast_lio/include/ikd-Tree/ikd_Tree.cpp
+    libs/Slam/src/Backends/FastLio/FastLioLocalMap.cpp
 )
 
 add_executable(SlamReplayTool EXCLUDE_FROM_ALL ${SLAM_REPLAY_TOOL_SOURCES})
@@ -838,6 +869,7 @@ target_link_libraries(SlamReplayTool PRIVATE
     third_party_lz4
     mcap_reader_support
     gtsam
+    genz_lio
     dynamic_filter
 )
 

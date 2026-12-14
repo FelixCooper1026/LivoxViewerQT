@@ -1680,8 +1680,12 @@ void LivoxViewerWindow::showPreferencesDialog()
         return check;
     };
     SwitchCheckBox* slamExtrinsicEstimationCheck = createSlamSwitch(slamRuntimeConfig.extrinsicEstimationEnabled);
-    SwitchCheckBox* slamLidarOnlyCheck = createSlamSwitch(slamRuntimeConfig.allowPureLidar &&
-                                                          !slamRuntimeConfig.imuEnabled);
+    auto* slamEngine = new QComboBox(&dlg);
+    slamEngine->addItem(QStringLiteral("FAST-LIO"), QStringLiteral("FAST_LIO"));
+    slamEngine->addItem(QStringLiteral("GenZ-LIO"), QStringLiteral("GENZ_LIO"));
+    slamEngine->addItem(QStringLiteral("FAST-LO"), QStringLiteral("FAST_LO"));
+    slamEngine->setCurrentIndex(slamEngine->findData(slamRuntimeConfig.backendType));
+    usePreferenceControlColumn(slamEngine);
     auto createSlamExtrinsicSpin = [&dlg](double value,
                                           double minValue,
                                           double maxValue,
@@ -2240,7 +2244,7 @@ void LivoxViewerWindow::showPreferencesDialog()
         slamAccCovSpin->setValue(runtimeDefaults.accCov);
         slamBGyrCovSpin->setValue(runtimeDefaults.bGyrCov);
         slamBAccCovSpin->setValue(runtimeDefaults.bAccCov);
-        slamLidarOnlyCheck->setChecked(runtimeDefaults.allowPureLidar && !runtimeDefaults.imuEnabled);
+        slamEngine->setCurrentIndex(slamEngine->findData(runtimeDefaults.backendType));
         slamExtrinsicEstimationCheck->setChecked(runtimeDefaults.extrinsicEstimationEnabled);
         for (int i = 0; i < 3; ++i) {
             slamExtrinsicTSpins[static_cast<std::size_t>(i)]->setValue(runtimeDefaults.extrinsicT_L_I[i]);
@@ -2360,9 +2364,9 @@ void LivoxViewerWindow::showPreferencesDialog()
         config.accCov = slamAccCovSpin->value();
         config.bGyrCov = slamBGyrCovSpin->value();
         config.bAccCov = slamBAccCovSpin->value();
-        config.allowPureLidar = slamLidarOnlyCheck->isChecked();
+        config.backendType = slamEngine->currentData().toString();
+        config.allowPureLidar = config.backendType == QStringLiteral("FAST_LO");
         config.imuEnabled = !config.allowPureLidar;
-        config.backendType = config.allowPureLidar ? QStringLiteral("FAST_LO") : QStringLiteral("FAST_LIO");
         config.allowRosbagDriver2PointCloud2 = true;
         config.allowRosbagDriverPointCloud2SynthesizedTime = true;
         config.extrinsicEstimationEnabled = slamExtrinsicEstimationCheck->isChecked();
@@ -2677,9 +2681,9 @@ void LivoxViewerWindow::showPreferencesDialog()
 
     QFrame* slamBackendSection = createPreferenceSection(slamBackendTab);
     addPreferenceRow(slamBackendSection,
-                     "纯激光里程计",
-                     "allowPureLidar，无 IMU 离线数据使用 FAST_LO；关闭时保持 FAST_LIO 严格 IMU 校验",
-                     slamLidarOnlyCheck);
+                     "里程计引擎",
+                     "FAST-LIO 和 GenZ-LIO 需要 IMU。GenZ-LIO 使用自适应体素。无 IMU 离线数据可选 FAST-LO。",
+                     slamEngine);
     addPreferenceRow(slamBackendSection,
                      "扫描频率",
                      "preprocessScanRateHz，输入点云的帧率，用于推导聚帧周期并影响时间间隔计算",
@@ -2790,14 +2794,14 @@ void LivoxViewerWindow::showPreferencesDialog()
                      slamKeyframeDistanceSpin);
     addPreferenceRow(slamKeyframeSection,
                      "关键帧角度阈值",
-                     "surroundingKeyframeAddingAngleThreshold，当前位置相对上一关键帧的任一欧拉角变化达到该值时保存新关键帧",
+                     "surroundingKeyframeAddingAngleThreshold，相对上一关键帧的三维旋转角达到该值时保存新关键帧，单位为弧度",
                      slamKeyframeAngleSpin);
     slamLoopClosureTabLayout->addWidget(slamKeyframeSection);
 
     QFrame* slamLoopClosureSection = createPreferenceSection(slamLoopClosureTab);
     addPreferenceRow(slamLoopClosureSection,
                      "启用回环检测",
-                     "loopClosureEnableFlag，启动独立回环检测线程；新设置在下一次开始 SLAM 建图时生效",
+                     "loopClosureEnableFlag，在线建图使用独立线程，离线建图按录包时间检测。新设置在下一次建图时生效",
                      slamLoopClosureCheck);
     addPreferenceRow(slamLoopClosureSection,
                      "检测频率",
@@ -2805,7 +2809,7 @@ void LivoxViewerWindow::showPreferencesDialog()
                      slamLoopClosureFrequencySpin);
     addPreferenceRow(slamLoopClosureSection,
                      "历史搜索半径",
-                     "historyKeyframeSearchRadius，在优化关键帧轨迹中搜索历史回环候选的空间半径",
+                     "historyKeyframeSearchRadius，搜索历史关键帧的水平半径。垂直容差随行程增加，最大为该半径的两倍",
                      slamHistoryKeyframeSearchRadiusSpin);
     addPreferenceRow(slamLoopClosureSection,
                      "最小时间间隔",
@@ -2817,11 +2821,11 @@ void LivoxViewerWindow::showPreferencesDialog()
                      slamHistoryKeyframeSearchNumSpin);
     addPreferenceRow(slamLoopClosureSection,
                      "ICP 适配度阈值",
-                     "historyKeyframeFitnessScore，ICP 适配度分数必须小于该值才接受回环约束，值越小越严格",
+                     "historyKeyframeFitnessScore，未匹配点按 1 平方米计入均方误差。位移超过 2 米时使用该阈值的 60%，并要求至少 90% 重叠",
                      slamHistoryKeyframeFitnessScoreSpin);
     addPreferenceRow(slamLoopClosureSection,
-                     "回环后重建 ikd-tree",
-                     "reconstructKdTree，回环优化历史位姿后使用优化关键帧重新构建 FAST-LIO 局部地图",
+                     "回环后重建局部地图",
+                     "reconstructKdTree，用于 FAST-LIO 和 FAST-LO。将优化后的关键帧变换回里程计坐标系，再重建局部地图",
                      slamReconstructKdTreeCheck);
     slamLoopClosureTabLayout->addWidget(slamLoopClosureSection);
     slamLoopClosureTabLayout->addStretch();
@@ -3101,7 +3105,7 @@ void LivoxViewerWindow::showPreferencesDialog()
     addDynamicPreferenceRow(freeDomRuntimeSection, "显示算法调试图层", "dynamicDebugVisualizationEnabled，按节流频率复制 FreeDOM Scan/Free/Static/Raycast 快照", slamDynamicDebugCheck, "调试快照会复制体素和深度图数据。只在调参时开启，并用下方快照间隔控制开销；关闭后 SLAM Dock 不显示相关调试卡片。");
     addDynamicPreferenceRow(freeDomRuntimeSection, "算法线程数", "freeDom/numThreads", freeDomThreadsSpin, "独立于 FAST_LIO/OpenMP 线程数，避免 CPU 过度订阅。");
     addDynamicPreferenceRow(freeDomRuntimeSection, "调试快照间隔", "dynamicDebugSnapshotIntervalFrames", freeDomDebugIntervalSpin, "按帧节流 Scan/Free/Static/Raycast 和深度图快照。");
-    addDynamicPreferenceRow(freeDomRuntimeSection, "地图快照间隔", "freeDomMapSnapshotIntervalFrames", freeDomMapIntervalSpin, "按帧节流完整静态点/体素地图快照，用于显示和导出。");
+    addDynamicPreferenceRow(freeDomRuntimeSection, "地图快照间隔", "freeDomMapSnapshotIntervalFrames", freeDomMapIntervalSpin, "控制静态和空闲体素调试图层的刷新间隔。完整静态点图在导出或结束时生成。");
     slamFreeDomLayout->addWidget(freeDomRuntimeSection);
     slamFreeDomLayout->addStretch();
 
@@ -3384,11 +3388,9 @@ void LivoxViewerWindow::showPreferencesDialog()
     slamRuntimeConfig.accCov = slamAccCovSpin->value();
     slamRuntimeConfig.bGyrCov = slamBGyrCovSpin->value();
     slamRuntimeConfig.bAccCov = slamBAccCovSpin->value();
-    slamRuntimeConfig.allowPureLidar = slamLidarOnlyCheck->isChecked();
+    slamRuntimeConfig.backendType = slamEngine->currentData().toString();
+    slamRuntimeConfig.allowPureLidar = slamRuntimeConfig.backendType == QStringLiteral("FAST_LO");
     slamRuntimeConfig.imuEnabled = !slamRuntimeConfig.allowPureLidar;
-    slamRuntimeConfig.backendType = slamRuntimeConfig.allowPureLidar
-        ? QStringLiteral("FAST_LO")
-        : QStringLiteral("FAST_LIO");
     slamRuntimeConfig.allowRosbagDriver2PointCloud2 = true;
     slamRuntimeConfig.allowRosbagDriverPointCloud2SynthesizedTime = true;
     slamRuntimeConfig.extrinsicEstimationEnabled = slamExtrinsicEstimationCheck->isChecked();
@@ -3661,6 +3663,7 @@ void LivoxViewerWindow::showPreferencesDialog()
         slamRuntimeConfig.bGyrCov != previousSlamBGyrCov ||
         slamRuntimeConfig.bAccCov != previousSlamBAccCov ||
         slamRuntimeConfig.allowPureLidar != previousSlamRuntimeConfig.allowPureLidar ||
+        slamRuntimeConfig.backendType != previousSlamRuntimeConfig.backendType ||
         slamRuntimeConfig.imuEnabled != previousSlamRuntimeConfig.imuEnabled ||
         slamExtrinsicChanged ||
         slamRuntimeConfig.publishWorldFrameCloud != previousSlamPublishWorld ||

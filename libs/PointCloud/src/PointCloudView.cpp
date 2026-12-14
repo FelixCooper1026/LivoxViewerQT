@@ -16,6 +16,7 @@
 #include <QCoreApplication>
 #include <QOpenGLFunctions>
 #include <QOpenGLContext>
+#include <QVarLengthArray>
 #include <QMimeData>
 #include <QDragEnterEvent>
 #include <QDropEvent>
@@ -553,6 +554,7 @@ PointCloudView::~PointCloudView()
         m_edlRenderer->destroy();
         m_edlRenderer.reset();
     }
+    if (m_segmentPaletteTexture) glDeleteTextures(1, &m_segmentPaletteTexture);
     m_stlModelVbo.destroy();
     m_stlModelVao.destroy();
     m_crossSectionTriangleVbo.destroy();
@@ -701,6 +703,13 @@ void PointCloudView::mouseDoubleClickEvent(QMouseEvent *event)
 void PointCloudView::initializeGL()
 {
     initializeOpenGLFunctions();
+    GLint flags = 0;
+    glGetIntegerv(GL_CONTEXT_FLAGS, &flags);
+    if (!(flags & GL_CONTEXT_FLAG_FORWARD_COMPATIBLE_BIT)) {
+        GLfloat range[2];
+        glGetFloatv(GL_ALIASED_LINE_WIDTH_RANGE, range);
+        m_maxLineWidth = range[1];
+    }
     glClearColor(m_backgroundTopColor.redF(), m_backgroundTopColor.greenF(), m_backgroundTopColor.blueF(), 1.0f);
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_PROGRAM_POINT_SIZE);
@@ -726,6 +735,14 @@ void PointCloudView::setupShaders()
         layout(location = 0) in vec3 aPos;
         layout(location = 1) in vec3 aColor;
         layout(location = 2) in vec3 aNormal;
+        layout(location = 3) in float aSegment;
+        uniform int uCorrectSegments;
+        uniform int uIndexedColor;
+        uniform sampler2D uSegmentPalette;
+        uniform mat4 uCorrections[48];
+        uniform int uWorldColor;
+        uniform vec2 uWorldRange;
+        uniform vec3 uElevation[33];
 
         // 正常渲染用的矩阵
         uniform mat4 modelView;
@@ -748,10 +765,24 @@ void PointCloudView::setupShaders()
 
         void main() {
             // 1. 常规的顶点位置计算 (为了屏幕显示)
-            vec4 viewPosition = modelView * vec4(aPos, 1.0);
+            vec4 world = vec4(aPos, 1.0);
+            if (uCorrectSegments != 0)
+                world = uCorrections[int(aSegment)] * world;
+            vec4 viewPosition = modelView * world;
             gl_Position = projection * viewPosition;
             gl_PointSize = uPointSize;
-            vColor = aColor;
+            vColor = uIndexedColor != 0
+                ? texelFetch(uSegmentPalette, ivec2(int(aColor.x), 0), 0).rgb : aColor;
+            if (uCorrectSegments != 0 && uWorldColor != 0) {
+                float value = uWorldColor == 1 ? length(world.xyz) : world.z;
+                float t = clamp((value - uWorldRange.x) / (uWorldRange.y - uWorldRange.x), 0., 1.);
+                if (uWorldColor == 1) {
+                    vColor = clamp(vec3(4.*t-2., min(4.*t,4.-4.*t), 2.-4.*t), 0., 1.);
+                } else {
+                    int lo = min(31, int(t * 32.));
+                    vColor = mix(uElevation[lo], uElevation[lo+1], t * 32. - float(lo));
+                }
+            }
             vNormal = normalize(normalMatrix * aNormal);
             vViewPosition = viewPosition.xyz;
             
@@ -761,7 +792,7 @@ void PointCloudView::setupShaders()
             // 3. 框选判断逻辑 (只在这里算一次！)
             if (uPersistEnabled == 1) {
                 // 使用框选瞬间的视角矩阵计算该点的位置
-                vec4 selClip = uSelMVP * vec4(aPos, 1.0);
+                vec4 selClip = uSelMVP * world;
                 
                 // 排除在摄像机背后的点
                 if (selClip.w > 0.0) {
@@ -2006,26 +2037,28 @@ void PointCloudView::paintGL()
         glDrawArrays(GL_POINTS, 0, m_points.size());
         m_vao.release();
     }
-    const bool drawClippedSegments = m_crossSectionState.enabled && m_crossSectionState.initialized;
-    for (const std::unique_ptr<PointCloudSegment>& segment : m_pointCloudSegments) {
-        if (!segment) {
-            continue;
-        }
-        if (drawClippedSegments) {
-            if (segment->clippedPointCount <= 0 || !segment->clippedVao.isCreated()) {
-                continue;
-            }
+    if (m_crossSectionState.enabled && m_crossSectionState.initialized) {
+        m_historyLastId = 0;
+        for (const auto& segment : m_pointCloudSegments) {
+            if (segment->clippedPointCount <= 0 || !segment->clippedVao.isCreated()) continue;
             segment->clippedVao.bind();
             glDrawArrays(GL_POINTS, 0, segment->clippedPointCount);
             segment->clippedVao.release();
-        } else {
-            if (segment->pointCount <= 0 || !segment->vao.isCreated()) {
-                continue;
-            }
-            segment->vao.bind();
-            glDrawArrays(GL_POINTS, 0, segment->pointCount);
-            segment->vao.release();
         }
+    } else if (!m_segmentBatches.empty()) {
+        const int color = m_legendMode == 1 || (m_legendMode == 2 && m_legendGradientColors.size() == 33)
+            ? m_legendMode : 0;
+        m_program->setUniformValue("uWorldColor", color);
+        m_program->setUniformValue("uWorldRange", m_legendMin, m_legendMax);
+        if (color == 2) {
+            QVector3D stops[33];
+            for (int i = 0; i < 33; ++i) {
+                const auto& c = m_legendGradientColors.at(i);
+                stops[i] = QVector3D(c.redF(), c.greenF(), c.blueF());
+            }
+            m_program->setUniformValueArray("uElevation[0]", stops, 33);
+        }
+        drawPointCloudSegments(edlActive);
     }
     glDisable(GL_BLEND);
     m_program->setUniformValue("uPointOpacity", 1.0f);
@@ -2200,9 +2233,9 @@ void PointCloudView::paintGL()
         glDrawArrays(GL_TRIANGLES, 0, m_crossSectionTriangleVertexCount);
         m_crossSectionTriangleVao.release();
         m_crossSectionVao.bind();
-        glLineWidth(2.0f);
+        glLineWidth(std::min(2.0f, m_maxLineWidth));
         glDrawArrays(GL_LINES, 0, m_crossSectionBoxLineVertexCount);
-        glLineWidth(3.5f);
+        glLineWidth(std::min(3.5f, m_maxLineWidth));
         glDrawArrays(GL_LINES,
                      m_crossSectionBoxLineVertexCount,
                      m_crossSectionVertexCount - m_crossSectionBoxLineVertexCount);
@@ -2235,7 +2268,7 @@ void PointCloudView::paintGL()
     m_program->setUniformValue("projection", overlayProj);
     m_program->setUniformValue("modelView", overlayMV);
 
-    glLineWidth(3.0f); // 使得叠加轴更清晰
+    glLineWidth(std::min(3.0f, m_maxLineWidth));
     m_axesVao.bind();
     glDrawArrays(GL_LINES, 0, m_axesLineVertexCount);
     glDrawArrays(GL_TRIANGLES, m_axesLineVertexCount, m_axesTriangleVertexCount);
@@ -2627,6 +2660,7 @@ void PointCloudView::paintGL()
 
 void PointCloudView::setEdlConfig(const EdlConfig& config)
 {
+    m_historyLastId = 0;
     const bool releaseFramebuffer = m_edlConfig.enabled && !config.enabled &&
                                     m_edlRenderer && context();
     m_edlConfig = config;
@@ -2944,50 +2978,246 @@ void PointCloudView::uploadPointCloudPoints(QVector<PointCloudPoint>&& points)
     update();
 }
 
+void PointCloudView::SegmentRange::transform(const QMatrix4x4& matrix)
+{
+    SegmentBounds::transform(matrix);
+    for (auto& chunk : chunks) chunk.transform(matrix);
+}
+
+void PointCloudView::SegmentBounds::transform(const QMatrix4x4& matrix)
+{
+    worldCenter = matrix.map(center);
+    for (int i = 0; i < 3; ++i)
+        worldExtent[i] = std::abs(matrix(i, 0)) * extent.x() +
+                         std::abs(matrix(i, 1)) * extent.y() +
+                         std::abs(matrix(i, 2)) * extent.z();
+}
+
 void PointCloudView::uploadPointCloudSegment(PointCloudSegment& segment)
 {
-    segment.sourceUploadPending = !uploadPointCloudBuffer(this,
-                                                          m_program,
-                                                          segment.points,
-                                                          segment.vbo,
-                                                          segment.vao,
-                                                          segment.bufferCapacityBytes,
-                                                          segment.pointCount);
-    if (segment.sourceUploadPending) {
-        m_pointCloudGpuUploadPending = true;
+    struct Vertex { float x, y, z, r, g, b, slot; };
+    struct PaletteVertex { float x, y, z; quint8 index, slot; quint16 padding; };
+    const auto points = segment.localPoints();
+    const int count = int(points.size());
+    if (!count) return;
+
+    // Store an index only when the original RGB can be recovered exactly.
+    // Distance gradients, noise highlights and arbitrary colors can use full RGB.
+    bool indexed = m_legendMode == 0;
+    QVector3D lo(points[0].x, points[0].y, points[0].z), hi = lo;
+    for (const auto& p : points) {
+        lo.setX(std::min(lo.x(), p.x)); hi.setX(std::max(hi.x(), p.x));
+        lo.setY(std::min(lo.y(), p.y)); hi.setY(std::max(hi.y(), p.y));
+        lo.setZ(std::min(lo.z(), p.z)); hi.setZ(std::max(hi.z(), p.z));
+        if (indexed) {
+            auto& entry = m_segmentPalette[p.reflectivity];
+            if (!entry.w()) {
+                entry = QVector4D(p.r, p.g, p.b, 1.f);
+                m_segmentPaletteDirty = true;
+            } else {
+                indexed = entry.x() == p.r && entry.y() == p.g && entry.z() == p.b;
+            }
+        }
+    }
+    const int stride = indexed ? sizeof(PaletteVertex) : sizeof(Vertex);
+    if (m_segmentBatches.empty() || m_segmentBatches.back()->indexedColor != indexed ||
+        m_segmentBatches.back()->slotsUsed == int(m_segmentBatches.back()->transforms.size()) ||
+        m_segmentBatches.back()->capacity - m_segmentBatches.back()->end < count) {
+        auto batch = std::make_unique<SegmentBatch>();
+        batch->indexedColor = indexed;
+        batch->capacity = std::max(count, std::clamp(count * 32, 16384, 262144));
+        batch->vao.create();
+        batch->vao.bind();
+        batch->vbo.create();
+        batch->vbo.bind();
+        batch->vbo.setUsagePattern(QOpenGLBuffer::StaticDraw);
+        batch->vbo.allocate(batch->capacity * stride);
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, nullptr);
+        glEnableVertexAttribArray(1);
+        glVertexAttribPointer(1, indexed ? 1 : 3, indexed ? GL_UNSIGNED_BYTE : GL_FLOAT,
+                              GL_FALSE, stride, reinterpret_cast<void*>(offsetof(Vertex, r)));
+        glEnableVertexAttribArray(3);
+        const auto slotOffset = indexed ? offsetof(PaletteVertex, slot) : offsetof(Vertex, slot);
+        glVertexAttribPointer(3, 1, indexed ? GL_UNSIGNED_BYTE : GL_FLOAT,
+                              GL_FALSE, stride, reinterpret_cast<void*>(slotOffset));
+        batch->vao.release();
+        m_segmentBatches.push_back(std::move(batch));
+    }
+    auto& batch = *m_segmentBatches.back();
+    segment.batch = &batch;
+    segment.first = batch.end;
+    segment.slot = batch.slotsUsed++;
+    batch.end += count;
+    batch.transforms[segment.slot] = segment.correction;
+    batch.corrected |= !segment.correction.isIdentity();
+    auto& range = batch.ranges[segment.slot];
+    range.id = segment.id;
+    range.end = batch.end;
+    range.center = (hi + lo) * 0.5f;
+    range.extent = (hi - lo) * 0.5f;
+    // Keep the original order. Consecutive returns from a moving scanner
+    // usually have much tighter bounds than an entire 100 ms scan.
+    constexpr int chunkSize = SegmentRange::chunkSize;
+    if (count > chunkSize) {
+        range.chunks.reserve((count + chunkSize - 1) / chunkSize);
+        for (int i = 0; i < count; i += chunkSize) {
+            QVector3D a(points[i].x, points[i].y, points[i].z), b = a;
+            const int stop = std::min(count, i + chunkSize);
+            for (int j = i + 1; j < stop; ++j) {
+                const auto& p = points[j];
+                a.setX(std::min(a.x(), p.x)); b.setX(std::max(b.x(), p.x));
+                a.setY(std::min(a.y(), p.y)); b.setY(std::max(b.y(), p.y));
+                a.setZ(std::min(a.z(), p.z)); b.setZ(std::max(b.z(), p.z));
+            }
+            range.chunks.push_back({(b + a) * 0.5f, (b - a) * 0.5f});
+        }
+    }
+    range.transform(segment.correction);
+
+    // Appends never overwrite a previously submitted range of this buffer.
+    batch.vbo.bind();
+    if (indexed) {
+        QVector<PaletteVertex> vertices;
+        vertices.reserve(count);
+        for (const auto& p : points)
+            vertices.push_back({p.x, p.y, p.z, p.reflectivity, quint8(segment.slot), 0});
+        batch.vbo.write(segment.first * stride, vertices.constData(), count * stride);
+    } else {
+        QVector<Vertex> vertices;
+        vertices.reserve(count);
+        for (const auto& p : points)
+            vertices.push_back({p.x, p.y, p.z, p.r, p.g, p.b, float(segment.slot)});
+        batch.vbo.write(segment.first * stride, vertices.constData(), count * stride);
+    }
+    batch.vbo.release();
+    if (segment.source) segment.points = {};
+}
+
+void PointCloudView::drawPointCloudSegments(bool edlActive)
+{
+    const QSize size = edlActive ? m_edlRenderer->framebufferSize() : QSize();
+    const bool stationary = edlActive && m_historyView == m_modelView &&
+                            m_historyProjection == m_projection && size == m_historySize;
+    m_historyView = m_modelView;
+    m_historyProjection = m_projection;
+    m_historySize = size;
+    const bool useCache = stationary && m_pointOpacity == 1.f && m_segmentBatches.size() >= 4;
+    if (!useCache) m_historyLastId = 0;
+    bool caching = false;
+
+    if (m_segmentPaletteDirty) {
+        glActiveTexture(GL_TEXTURE0);
+        if (!m_segmentPaletteTexture) glGenTextures(1, &m_segmentPaletteTexture);
+        glBindTexture(GL_TEXTURE_2D, m_segmentPaletteTexture);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, 256, 1, 0, GL_RGBA, GL_FLOAT, m_segmentPalette.data());
+        m_segmentPaletteDirty = false;
+    } else if (m_segmentPaletteTexture) {
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, m_segmentPaletteTexture);
+    }
+
+    // Test the support point of the transformed scan bounds against each
+    // clip plane. Keep boundary scans and preserve the original depth tie order.
+    const auto clip = m_projection * m_modelView;
+    QVector4D planes[6];
+    for (int i = 0; i < 3; ++i) {
+        planes[2*i] = clip.row(3) + clip.row(i);
+        planes[2*i+1] = clip.row(3) - clip.row(i);
+    }
+    enum Visibility { Outside, Partial, Inside };
+    auto visibility = [&](const SegmentBounds& r) {
+        Visibility result = Inside;
+        for (const auto& plane : planes) {
+            const QVector3D n = plane.toVector3D();
+            const float radius = std::abs(n.x()) * r.worldExtent.x() +
+                                 std::abs(n.y()) * r.worldExtent.y() +
+                                 std::abs(n.z()) * r.worldExtent.z();
+            const float distance = QVector3D::dotProduct(n, r.worldCenter) + plane.w();
+            if (distance + radius < -0.001f) return Outside;
+            if (distance < radius) result = Partial;
+        }
+        return result;
+    };
+    if (m_pointOpacity == 1.f) glDisable(GL_BLEND);
+    QVarLengthArray<GLint, 512> starts;
+    QVarLengthArray<GLsizei, 512> counts;
+    bool correcting = false, indexed = false;
+    for (const auto& batch : m_segmentBatches) {
+        if (useCache && batch == m_segmentBatches[1]) {
+            caching = m_edlRenderer->beginPointHistory(m_historyLastId != 0);
+            if (!caching) m_historyLastId = 0;
+        }
+        if (caching && batch->ranges[batch->slotsUsed - 1].id <= m_historyLastId) continue;
+        starts.clear();
+        counts.clear();
+        auto submit = [&](int first, int end) {
+            if (!starts.isEmpty() && starts.back() + counts.back() == first) {
+                counts.back() += end - first;
+            } else {
+                starts.append(first);
+                counts.append(end - first);
+            }
+        };
+        int start = batch->first;
+        for (int i = 0; i < batch->slotsUsed; ++i) {
+            const auto& r = batch->ranges[i];
+            if (r.end <= start) continue;
+            if (!caching || r.id > m_historyLastId) {
+                const auto state = visibility(r);
+                if (state == Partial && !r.chunks.isEmpty()) {
+                    int first = start;
+                    for (const auto& chunk : r.chunks) {
+                        const int end = std::min(first + SegmentRange::chunkSize, r.end);
+                        if (visibility(chunk) != Outside) submit(first, end);
+                        first = end;
+                    }
+                } else if (state != Outside) {
+                    submit(start, r.end);
+                }
+            }
+            start = r.end;
+        }
+        if (starts.isEmpty()) continue;
+        if (correcting != batch->corrected) {
+            correcting = batch->corrected;
+            m_program->setUniformValue("uCorrectSegments", int(correcting));
+        }
+        if (indexed != batch->indexedColor) {
+            indexed = batch->indexedColor;
+            m_program->setUniformValue("uIndexedColor", int(indexed));
+        }
+        if (correcting)
+            m_program->setUniformValueArray("uCorrections[0]", batch->transforms.data(), batch->slotsUsed);
+        batch->vao.bind();
+        if (starts.size() == 1) glDrawArrays(GL_POINTS, starts[0], counts[0]);
+        else glMultiDrawArrays(GL_POINTS, starts.constData(), counts.constData(), int(starts.size()));
+    }
+    glBindVertexArray(0);
+    if (correcting) m_program->setUniformValue("uCorrectSegments", 0);
+    if (indexed) m_program->setUniformValue("uIndexedColor", 0);
+    if (m_segmentPaletteTexture) glBindTexture(GL_TEXTURE_2D, 0);
+    if (caching) {
+        m_historyLastId = m_pointCloudSegments.back()->id;
+        m_edlRenderer->endPointHistory();
+        m_program->bind();
     }
 }
 
-void PointCloudView::uploadPointCloudSegmentClip(PointCloudSegment& segment)
+void PointCloudView::queuePointCloudSegmentClip(PointCloudSegment& segment)
 {
-    if (!uploadPointCloudBuffer(this,
-                                m_program,
-                                segment.clippedPoints,
-                                segment.clippedVbo,
-                                segment.clippedVao,
-                                segment.clippedBufferCapacityBytes,
-                                segment.clippedPointCount)) {
-        m_pointCloudGpuUploadPending = true;
-    }
+    segment.clipUploadPending = true;
+    m_segmentOverlayUploadPending = true;
+    m_pointCloudGpuUploadPending = true;
 }
 
-void PointCloudView::uploadPointCloudSegmentSelection(PointCloudSegment& segment)
+void PointCloudView::queuePointCloudSegmentSelection(PointCloudSegment& segment)
 {
-    QVector<PointCloudPoint> overlayPoints = segment.selectedPoints;
-    for (PointCloudPoint& point : overlayPoints) {
-        point.r = 1.0f;
-        point.g = 0.0f;
-        point.b = 0.0f;
-    }
-    if (!uploadPointCloudBuffer(this,
-                                m_program,
-                                overlayPoints,
-                                segment.selectedVbo,
-                                segment.selectedVao,
-                                segment.selectedBufferCapacityBytes,
-                                segment.selectedPointCount)) {
-        m_pointCloudGpuUploadPending = true;
-    }
+    segment.selectionUploadPending = true;
+    m_segmentOverlayUploadPending = true;
+    m_pointCloudGpuUploadPending = true;
 }
 
 void PointCloudView::uploadSelectionPoints(QVector<PointCloudPoint>&& points)
@@ -3016,44 +3246,41 @@ void PointCloudView::syncPendingPointCloudBuffers()
                                             m_pointCloudBufferCapacityBytes,
                                             pointCount) && synced;
         }
-        for (std::unique_ptr<PointCloudSegment>& segment : m_pointCloudSegments) {
-            if (!segment) {
-                continue;
-            }
-            if (segment->sourceUploadPending) {
-                segment->sourceUploadPending = !uploadPointCloudBuffer(this,
-                                                                       m_program,
-                                                                       segment->points,
-                                                                       segment->vbo,
-                                                                       segment->vao,
-                                                                       segment->bufferCapacityBytes,
-                                                                       segment->pointCount);
-                synced = !segment->sourceUploadPending && synced;
-            }
-            if (!segment->clippedPoints.isEmpty() || segment->clippedVbo.isCreated()) {
-                synced = uploadPointCloudBuffer(this,
-                                                m_program,
-                                                segment->clippedPoints,
-                                                segment->clippedVbo,
-                                                segment->clippedVao,
-                                                segment->clippedBufferCapacityBytes,
-                                                segment->clippedPointCount) && synced;
-            }
-            if (!segment->selectedPoints.isEmpty() || segment->selectedVbo.isCreated()) {
-                QVector<PointCloudPoint> overlayPoints = segment->selectedPoints;
-                for (PointCloudPoint& point : overlayPoints) {
-                    point.r = 1.0f;
-                    point.g = 0.0f;
-                    point.b = 0.0f;
+        // Appending scans only touches the uncommitted tail. Recoloring explicitly
+        // invalidates the entire range. Clipping and selection have independent buffers.
+        if (!m_firstPendingSegment && !m_segmentBatches.empty()) {
+            // Recoloring can switch between palette and arbitrary RGB. Rebuild
+            // the compact GPU layout without changing CPU point order.
+            m_historyLastId = 0;
+            m_segmentBatches.clear();
+            m_segmentPalette = {};
+            for (auto& segment : m_pointCloudSegments) segment->batch = nullptr;
+        }
+        while (m_firstPendingSegment < m_pointCloudSegments.size())
+            uploadPointCloudSegment(*m_pointCloudSegments[m_firstPendingSegment++]);
+        if (m_segmentOverlayUploadPending) {
+            m_segmentOverlayUploadPending = false;
+            for (auto& segment : m_pointCloudSegments) {
+                if (segment->clipUploadPending) {
+                    segment->clipUploadPending = !uploadPointCloudBuffer(
+                        this, m_program, segment->clippedPoints, segment->clippedVbo,
+                        segment->clippedVao, segment->clippedBufferCapacityBytes,
+                        segment->clippedPointCount);
                 }
-                synced = uploadPointCloudBuffer(this,
-                                                m_program,
-                                                overlayPoints,
-                                                segment->selectedVbo,
-                                                segment->selectedVao,
-                                                segment->selectedBufferCapacityBytes,
-                                                segment->selectedPointCount) && synced;
+                if (segment->selectionUploadPending) {
+                    auto overlay = segment->selectedPoints;
+                    for (auto& p : overlay) {
+                        p.r = 1.f;
+                        p.g = p.b = 0.f;
+                    }
+                    segment->selectionUploadPending = !uploadPointCloudBuffer(
+                        this, m_program, overlay, segment->selectedVbo,
+                        segment->selectedVao, segment->selectedBufferCapacityBytes,
+                        segment->selectedPointCount);
+                }
+                m_segmentOverlayUploadPending |= segment->selectionUploadPending || segment->clipUploadPending;
             }
+            synced = synced && !m_segmentOverlayUploadPending;
         }
     }
 
@@ -3087,12 +3314,6 @@ void PointCloudView::destroyPointCloudSegments()
         if (!segment) {
             continue;
         }
-        if (segment->vbo.isCreated()) {
-            segment->vbo.destroy();
-        }
-        if (segment->vao.isCreated()) {
-            segment->vao.destroy();
-        }
         if (segment->clippedVbo.isCreated()) {
             segment->clippedVbo.destroy();
         }
@@ -3101,12 +3322,18 @@ void PointCloudView::destroyPointCloudSegments()
         }
         clearSegmentSelectionBuffers(*segment);
     }
+    m_historyLastId = 0;
+    m_segmentPalette = {};
     m_pointCloudSegments.clear();
+    m_segmentBatches.clear();
+    m_firstPendingSegment = 0;
+    m_segmentOverlayUploadPending = false;
 }
 
 void PointCloudView::clearSegmentSelectionBuffers(PointCloudSegment& segment)
 {
     segment.selectedPoints.clear();
+    segment.selectionUploadPending = false;
     segment.selectedPointCount = 0;
     segment.selectedBufferCapacityBytes = 0;
     if (segment.selectedVbo.isCreated() || segment.selectedVao.isCreated()) {
@@ -3159,7 +3386,45 @@ void PointCloudView::clearPointCloudSegments()
     update();
 }
 
-void PointCloudView::appendPointCloudSegment(QVector<PointCloudPoint>&& points)
+QVector<PointCloudPoint> PointCloudView::PointCloudSegment::localPoints() const
+{
+    return source && points.isEmpty() ? source() : points;
+}
+
+QVector<PointCloudPoint> PointCloudView::PointCloudSegment::worldPoints() const
+{
+    auto result = localPoints();
+    if (correction.isIdentity()) return result;
+    for (auto& p : result) {
+        const auto world = correction.map(QVector3D(p.x, p.y, p.z));
+        p.x = world.x(); p.y = world.y(); p.z = world.z();
+    }
+    return result;
+}
+
+void PointCloudView::setPointCloudSegmentTransforms(const QVector<QMatrix4x4>& transforms)
+{
+    {
+        QMutexLocker locker(&m_pointsMutex);
+        m_historyLastId = 0;
+        Q_ASSERT(transforms.size() == int(m_pointCloudSegments.size()));
+        for (int i = 0; i < transforms.size(); ++i) {
+            auto& segment = *m_pointCloudSegments[i];
+            segment.correction = transforms.at(i);
+            if (segment.batch) {
+                segment.batch->transforms[segment.slot] = segment.correction;
+                segment.batch->ranges[segment.slot].transform(segment.correction);
+                segment.batch->corrected = true;
+            }
+        }
+    }
+    if (m_crossSectionState.enabled) requestCrossSectionClip(true);
+    else if (m_selectionLocked) requestSelectionUpdate();
+    update();
+}
+
+void PointCloudView::appendPointCloudSegment(QVector<PointCloudPoint>&& points, const QMatrix4x4& correction,
+                                             SegmentSource source)
 {
     quint64 segmentId = 0;
     QVector<PointCloudPoint> segmentPointsSnapshot;
@@ -3170,10 +3435,14 @@ void PointCloudView::appendPointCloudSegment(QVector<PointCloudPoint>&& points)
         m_points.clear();
         auto segment = std::make_unique<PointCloudSegment>();
         segment->id = m_nextPointCloudSegmentId++;
+        segment->pointCount = points.size();
+        segment->source = std::move(source);
         segment->points = std::move(points);
         m_pointCloudGpuUploadPending = true;
         segmentId = segment->id;
-        segmentPointsSnapshot = segment->points;
+        segment->correction = correction;
+        if (crossSectionEnabled || selectionEnabled)
+            segmentPointsSnapshot = segment->worldPoints();
         m_pointCloudSegments.push_back(std::move(segment));
     }
     if (crossSectionEnabled) {
@@ -3198,13 +3467,16 @@ void PointCloudView::removeFirstPointCloudSegment()
 
         std::unique_ptr<PointCloudSegment>& segment = m_pointCloudSegments.front();
         if (segment) {
-            ScopedOpenGLContext current(this);
-            if (segment->vbo.isCreated()) {
-                segment->vbo.destroy();
+            if (auto* batch = segment->batch) {
+                batch->first = segment->first + int(segment->pointCount);
+                if (batch->first == batch->end) {
+                    m_historyLastId = 0;
+                    ScopedOpenGLContext current(this);
+                    m_segmentBatches.pop_front();
+                }
             }
-            if (segment->vao.isCreated()) {
-                segment->vao.destroy();
-            }
+            ScopedOpenGLContext current(segment->clippedVbo.isCreated() || segment->selectedVbo.isCreated()
+                                            ? this : nullptr);
             if (segment->clippedVbo.isCreated()) {
                 segment->clippedVbo.destroy();
             }
@@ -3214,12 +3486,13 @@ void PointCloudView::removeFirstPointCloudSegment()
             clearSegmentSelectionBuffers(*segment);
         }
         m_pointCloudSegments.pop_front();
+        if (m_firstPendingSegment) --m_firstPendingSegment;
         if (crossSectionEnabled) {
             for (const std::unique_ptr<PointCloudSegment>& currentSegment : m_pointCloudSegments) {
                 if (!currentSegment) {
                     continue;
                 }
-                sourcePointCount += currentSegment->points.size();
+                sourcePointCount += currentSegment->pointCount;
                 clippedPointCount += currentSegment->clippedPoints.size();
             }
         }
@@ -3246,14 +3519,14 @@ QVector<PointCloudPoint> PointCloudView::currentPoints() const
     qsizetype pointCount = m_points.size();
     for (const std::unique_ptr<PointCloudSegment>& segment : m_pointCloudSegments) {
         if (segment) {
-            pointCount += segment->points.size();
+            pointCount += segment->pointCount;
         }
     }
     points.reserve(pointCount);
     points += m_points;
     for (const std::unique_ptr<PointCloudSegment>& segment : m_pointCloudSegments) {
         if (segment) {
-            points += segment->points;
+            points += segment->worldPoints();
         }
     }
     return points;
@@ -3305,7 +3578,7 @@ bool PointCloudView::pointCloudSegmentSourceBounds(QVector3D& minPoint, QVector3
         if (!segment) {
             continue;
         }
-        for (const PointCloudPoint& point : segment->points) {
+        for (const PointCloudPoint& point : segment->worldPoints()) {
             includePoint(point);
         }
     }
@@ -3327,7 +3600,7 @@ void PointCloudView::forEachDisplayedPoint(const std::function<bool(const PointC
         const QVector<PointCloudPoint>& points =
             (m_crossSectionState.enabled && m_crossSectionState.initialized)
                 ? segment->clippedPoints
-                : segment->points;
+                : segment->worldPoints();
         for (const PointCloudPoint& point : points) {
             if (!visitor(point)) {
                 return;
@@ -3419,7 +3692,7 @@ void PointCloudView::startCrossSectionClipJob()
             if (!segment) {
                 continue;
             }
-            snapshots.push_back(SegmentPointSnapshot{segment->id, false, segment->points});
+            snapshots.push_back(SegmentPointSnapshot{segment->id, false, segment->worldPoints()});
         }
     }
 
@@ -3483,7 +3756,7 @@ void PointCloudView::startCrossSectionClipJob()
                             segment->clippedPoints = std::move(segmentResult.clippedPoints);
                             selectionSnapshot = segment->clippedPoints;
                             appliedSegmentId = segment->id;
-                            view->uploadPointCloudSegmentClip(*segment);
+                            view->queuePointCloudSegmentClip(*segment);
                             break;
                         }
                         view->m_crossSectionState.sourcePoints.clear();
@@ -3508,7 +3781,7 @@ void PointCloudView::startCrossSectionClipJob()
                         if (!segment) {
                             continue;
                         }
-                        sourcePointCount += segment->points.size();
+                        sourcePointCount += segment->pointCount;
                         clippedPointCount += segment->clippedPoints.size();
                     }
                 } else {
@@ -3574,14 +3847,14 @@ void PointCloudView::startCrossSectionSegmentClipJob(quint64 segmentId, const QV
                     segment->clippedPoints = segmentResult.clippedPoints;
                     selectionSnapshot = segment->clippedPoints;
                     appliedSegmentId = segment->id;
-                    view->uploadPointCloudSegmentClip(*segment);
+                    view->queuePointCloudSegmentClip(*segment);
                     break;
                 }
                 for (const std::unique_ptr<PointCloudSegment>& segment : view->m_pointCloudSegments) {
                     if (!segment) {
                         continue;
                     }
-                    sourcePointCount += segment->points.size();
+                    sourcePointCount += segment->pointCount;
                     clippedPointCount += segment->clippedPoints.size();
                 }
             }
@@ -3673,7 +3946,7 @@ void PointCloudView::startSelectionJob()
             const QVector<PointCloudPoint>& displayedPoints =
                 (m_crossSectionState.enabled && m_crossSectionState.initialized)
                     ? segment->clippedPoints
-                    : segment->points;
+                    : segment->worldPoints();
             snapshots.push_back(SegmentPointSnapshot{segment->id, false, displayedPoints});
         }
     }
@@ -3721,7 +3994,7 @@ void PointCloudView::startSelectionJob()
                                     continue;
                                 }
                                 segment->selectedPoints = std::move(result.selectedPoints);
-                                view->uploadPointCloudSegmentSelection(*segment);
+                                view->queuePointCloudSegmentSelection(*segment);
                                 break;
                             }
                         }
@@ -3781,7 +4054,7 @@ void PointCloudView::startSelectionSegmentJob(quint64 segmentId, const QVector<P
                         continue;
                     }
                     segment->selectedPoints = std::move(result.selectedPoints);
-                    view->uploadPointCloudSegmentSelection(*segment);
+                    view->queuePointCloudSegmentSelection(*segment);
                     break;
                 }
             }
@@ -3906,8 +4179,12 @@ void PointCloudView::recolorCurrentPointCloud(const std::function<void(QVector<P
                 if (!segment) {
                     continue;
                 }
+                if (segment->source) {
+                    segment->points = segment->localPoints();
+                    segment->source = {};
+                }
                 colorize(segment->points);
-                segment->sourceUploadPending = true;
+                m_firstPendingSegment = 0;
                 m_pointCloudGpuUploadPending = true;
                 segment->clippedPoints.clear();
                 segment->clippedPointCount = 0;
@@ -3934,8 +4211,12 @@ void PointCloudView::recolorCurrentPointCloud(const std::function<void(QVector<P
                 if (!segment) {
                     continue;
                 }
+                if (segment->source) {
+                    segment->points = segment->localPoints();
+                    segment->source = {};
+                }
                 colorize(segment->points);
-                segment->sourceUploadPending = true;
+                m_firstPendingSegment = 0;
                 m_pointCloudGpuUploadPending = true;
                 if (selectionNeedsUpdate) {
                     segment->selectedPoints.clear();
@@ -3986,18 +4267,21 @@ void PointCloudView::resetView()
 
 void PointCloudView::setPointSize(float sizePixels)
 {
+    m_historyLastId = 0;
     m_pointSize = qBound(1.0f, sizePixels, 10.0f);
     update();
 }
 
 void PointCloudView::setPointOpacity(float opacity)
 {
+    m_historyLastId = 0;
     m_pointOpacity = opacity;
     update();
 }
 
 void PointCloudView::setBackgroundColors(const QColor& topColor, const QColor& bottomColor)
 {
+    m_historyLastId = 0;
     m_backgroundTopColor = topColor;
     m_backgroundBottomColor = bottomColor;
     update();
@@ -4035,6 +4319,8 @@ void PointCloudView::setLegend(int mode,
                                const QVector<int>& lineNumbers,
                                const QVector<QColor>& gradientColors)
 {
+    if (mode != m_legendMode || minVal != m_legendMin || maxVal != m_legendMax ||
+        (mode == 2 && gradientColors != m_legendGradientColors)) m_historyLastId = 0;
     m_legendMode = mode;
     m_legendMin = minVal;
     m_legendMax = maxVal;
@@ -4174,7 +4460,7 @@ void PointCloudView::setCrossSectionModeEnabled(bool enabled)
                 if (!segment) {
                     continue;
                 }
-                sourcePointCount += segment->points.size();
+                sourcePointCount += segment->pointCount;
                 segment->clippedPoints.clear();
                 segment->clippedPointCount = 0;
                 segment->clippedBufferCapacityBytes = 0;

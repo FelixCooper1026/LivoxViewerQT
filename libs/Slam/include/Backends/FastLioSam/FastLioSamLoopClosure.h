@@ -10,7 +10,6 @@ void loopFindNearKeyframes(FastLioAlgorithmState& state,
                            int searchNum);
 void performLoopClosure(FastLioAlgorithmState& state);
 bool performDeterministicLoopClosure(FastLioAlgorithmState& state, bool forceLatest);
-void updateLoopClosureVisualization(FastLioAlgorithmState& state);
 void loopClosureThread(FastLioAlgorithmState* state);
 void startLoopClosureThread(FastLioAlgorithmState& state);
 void stopLoopClosureThread(FastLioAlgorithmState& state);

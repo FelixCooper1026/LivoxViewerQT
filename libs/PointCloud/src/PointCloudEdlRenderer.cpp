@@ -38,6 +38,8 @@ void PointCloudEdlRenderer::destroy()
     destroyFramebuffer();
     m_fullscreenVbo.destroy();
     m_fullscreenVao.destroy();
+    delete m_historyProgram;
+    m_historyProgram = nullptr;
     delete m_mixProgram;
     m_mixProgram = nullptr;
     delete m_bilateralProgram;
@@ -206,6 +208,18 @@ bool PointCloudEdlRenderer::setupShaders()
         }
     )";
 
+    static const char* historyFragmentShaderSource = R"(
+        #version 330 core
+        uniform sampler2D uColor;
+        uniform sampler2D uDepth;
+        out vec4 color;
+        void main() {
+            ivec2 pixel = ivec2(gl_FragCoord.xy);
+            gl_FragDepth = texelFetch(uDepth, pixel, 0).r;
+            color = texelFetch(uColor, pixel, 0);
+        }
+    )";
+
     auto buildProgram = [this](QOpenGLShaderProgram*& program,
                                const char* fragmentSource,
                                const QString& label) {
@@ -223,7 +237,8 @@ bool PointCloudEdlRenderer::setupShaders()
 
     return buildProgram(m_shadeProgram, shadeFragmentShaderSource, QStringLiteral("EDL shade"))
         && buildProgram(m_bilateralProgram, bilateralFragmentShaderSource, QStringLiteral("EDL bilateral"))
-        && buildProgram(m_mixProgram, mixFragmentShaderSource, QStringLiteral("EDL mix"));
+        && buildProgram(m_mixProgram, mixFragmentShaderSource, QStringLiteral("EDL mix"))
+        && buildProgram(m_historyProgram, historyFragmentShaderSource, QStringLiteral("Point history"));
 }
 
 bool PointCloudEdlRenderer::beginScene(const QSize& framebufferSize)
@@ -254,6 +269,60 @@ bool PointCloudEdlRenderer::beginScene(const QSize& framebufferSize)
     glClearBufferfv(GL_COLOR, 0, clearColor);
     glClearBufferfv(GL_DEPTH, 0, &clearDepth);
     return true;
+}
+
+// Cache opaque points after the oldest batch. The oldest batch can shrink
+// every scan while this depth/color pair remains valid.
+bool PointCloudEdlRenderer::beginPointHistory(bool append)
+{
+    if (!m_historyFramebuffer) {
+        glGenFramebuffers(1, &m_historyFramebuffer);
+        glBindFramebuffer(GL_FRAMEBUFFER, m_historyFramebuffer);
+        glActiveTexture(GL_TEXTURE1);
+        auto attach = [&](GLuint& texture, GLenum attachment, GLenum format, GLenum channels) {
+            glGenTextures(1, &texture);
+            glBindTexture(GL_TEXTURE_2D, texture);
+            glTexImage2D(GL_TEXTURE_2D, 0, format, m_framebufferSize.width(), m_framebufferSize.height(),
+                         0, channels, GL_FLOAT, nullptr);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, attachment, GL_TEXTURE_2D, texture, 0);
+        };
+        attach(m_historyColor, GL_COLOR_ATTACHMENT0, GL_RGBA8, GL_RGBA);
+        attach(m_historyDepth, GL_DEPTH_ATTACHMENT, GL_DEPTH_COMPONENT32F, GL_DEPTH_COMPONENT);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        glActiveTexture(GL_TEXTURE0);
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+            glBindFramebuffer(GL_FRAMEBUFFER, m_sceneFramebuffer);
+            glDeleteTextures(1, &m_historyColor);
+            glDeleteTextures(1, &m_historyDepth);
+            glDeleteFramebuffers(1, &m_historyFramebuffer);
+            m_historyFramebuffer = 0;
+            return false;
+        }
+        append = false;
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, m_historyFramebuffer);
+    if (!append) glClear(GL_DEPTH_BUFFER_BIT);
+    return true;
+}
+
+void PointCloudEdlRenderer::endPointHistory()
+{
+    // GL_LESS preserves earlier samples at ties, including the clear depth.
+    glBindFramebuffer(GL_FRAMEBUFFER, m_sceneFramebuffer);
+    m_historyProgram->bind();
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, m_historyColor);
+    m_historyProgram->setUniformValue("uColor", 0);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, m_historyDepth);
+    m_historyProgram->setUniformValue("uDepth", 1);
+    drawFullscreenTriangle();
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    m_historyProgram->release();
 }
 
 void PointCloudEdlRenderer::composite(GLuint targetFramebuffer,
@@ -460,6 +529,12 @@ bool PointCloudEdlRenderer::recreateFramebuffer(const QSize& size)
 
 void PointCloudEdlRenderer::destroyFramebuffer()
 {
+    if (m_historyFramebuffer) {
+        glDeleteTextures(1, &m_historyColor);
+        glDeleteTextures(1, &m_historyDepth);
+        glDeleteFramebuffers(1, &m_historyFramebuffer);
+        m_historyFramebuffer = 0;
+    }
     for (ScalePass& pass : m_scalePasses) {
         if (pass.filteredTexture != 0) {
             glDeleteTextures(1, &pass.filteredTexture);

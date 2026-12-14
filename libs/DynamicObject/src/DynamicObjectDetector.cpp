@@ -75,23 +75,25 @@ DynamicObjectDetectionResult DynamicObjectDetector::processFrame(const DynamicOb
 
     promoteBufferedFrames(frame.timestampNs);
 
-    QVector<PointState> states;
-    states.reserve(frame.points.size());
+    QVector<PointState> states(frame.points.size());
+    PointState* data = states.data();
 
     const int historyCount = depthMaps_.size();
     const bool hasEnoughHistory = historyCount >= config_.minHistoryMaps;
     const int case1Threshold = effectiveVoteThreshold(config_.case1VoteThreshold, historyCount);
 
-    for (const DynamicObjectPoint& sourcePoint : frame.points) {
-        PointState state;
+    const auto& history = std::as_const(depthMaps_);
+    const int pointCount = int(frame.points.size());
+#pragma omp parallel for num_threads(config_.workerThreads) schedule(static)
+    for (int i = 0; i < pointCount; ++i) {
+        const auto& sourcePoint = frame.points.at(i);
+        PointState& state = data[i];
         state.point = sourcePoint;
 
         const Eigen::Vector3d bodyPoint(sourcePoint.x, sourcePoint.y, sourcePoint.z);
         state.valid = projectBodyPoint(bodyPoint, &state.currentProjection);
         if (!state.valid) {
             state.label = DynamicObjectLabel::Invalid;
-            ++result.stats.invalidPointCount;
-            states.push_back(std::move(state));
             continue;
         }
 
@@ -106,32 +108,46 @@ DynamicObjectDetectionResult DynamicObjectDetector::processFrame(const DynamicOb
 
         if (hasEnoughHistory) {
             int case1Votes = 0;
-            for (const DepthMap& map : depthMaps_) {
+            PixelProjection latest;
+            bool latestValid = false;
+            for (const DepthMap& map : history) {
                 PixelProjection historicalProjection;
                 if (!projectWorldPoint(worldPoint, map, &historicalProjection)) {
                     continue;
                 }
 
+                if (&map == &history.back()) {
+                    latest = historicalProjection;
+                    latestValid = true;
+                }
                 PixelStats stats;
                 if (gatherPixelStats(map, historicalProjection.x, historicalProjection.y, &stats) &&
                     stats.hasStatic &&
                     historicalProjection.depth <
                         stats.minStaticDepth - static_cast<float>(config_.case1DepthMarginM)) {
-                    ++case1Votes;
+                    if (++case1Votes >= case1Threshold) break;
                 }
             }
 
             if (case1Votes >= case1Threshold) {
                 state.label = DynamicObjectLabel::Case1;
-                ++result.stats.case1PointCount;
-            } else if (detectCase2(state.historicalPoint)) {
+            } else if (latestValid && detectCase2(state.historicalPoint, latest)) {
                 state.label = DynamicObjectLabel::Case2;
-                ++result.stats.case2PointCount;
-            } else if (detectCase3(state.historicalPoint)) {
+            } else if (latestValid && detectCase3(state.historicalPoint, latest)) {
                 state.label = DynamicObjectLabel::Case3;
-                ++result.stats.case3PointCount;
             }
         }
+    }
+
+    // Merge in input order, leaving history immutable for all workers.
+    for (PointState& state : states) {
+        if (!state.valid) {
+            ++result.stats.invalidPointCount;
+            continue;
+        }
+        if (state.label == DynamicObjectLabel::Case1) ++result.stats.case1PointCount;
+        if (state.label == DynamicObjectLabel::Case2) ++result.stats.case2PointCount;
+        if (state.label == DynamicObjectLabel::Case3) ++result.stats.case3PointCount;
 
         if (isDynamicLabel(state.label)) {
             state.point.label = state.label;
@@ -140,7 +156,6 @@ DynamicObjectDetectionResult DynamicObjectDetector::processFrame(const DynamicOb
             ++result.stats.staticPointCount;
         }
         state.historicalPoint->label = state.label;
-        states.push_back(std::move(state));
     }
 
     result.stats.originDynamicPointCount = result.originDynamicPoints.size();
@@ -347,12 +362,11 @@ DynamicObjectDetector::gatherNeighborPoints(const DepthMap& map,
     return points;
 }
 
-bool DynamicObjectDetector::detectCase2(const std::shared_ptr<HistoricalPoint>& point)
+bool DynamicObjectDetector::detectCase2(const std::shared_ptr<HistoricalPoint>& point,
+                                         const PixelProjection& latestProjection) const
 {
-    DepthMap& latestMap = depthMaps_.back();
-    PixelProjection latestProjection;
-    if (!projectWorldPoint(point->worldPoint, latestMap, &latestProjection) ||
-        !case2Enter(*point, latestProjection, latestMap) ||
+    const DepthMap& latestMap = depthMaps_.back();
+    if (!case2Enter(*point, latestProjection, latestMap) ||
         case2MapConsistent(*point, latestProjection, latestMap)) {
         return false;
     }
@@ -397,9 +411,6 @@ bool DynamicObjectDetector::detectCase2(const std::shared_ptr<HistoricalPoint>& 
                     break;
                 }
                 edgeMapIndex = searchMapIndex;
-                cursor->case2Predecessor = next;
-                cursor->case2PredecessorMapId = depthMaps_.at(edgeMapIndex).id;
-                cursor->case2QueryProjection = cursorProjection;
             }
 
             const DepthMap& edgeMap = depthMaps_.at(edgeMapIndex);
@@ -446,12 +457,11 @@ bool DynamicObjectDetector::detectCase2(const std::shared_ptr<HistoricalPoint>& 
     return false;
 }
 
-bool DynamicObjectDetector::detectCase3(const std::shared_ptr<HistoricalPoint>& point)
+bool DynamicObjectDetector::detectCase3(const std::shared_ptr<HistoricalPoint>& point,
+                                         const PixelProjection& latestProjection) const
 {
-    DepthMap& latestMap = depthMaps_.back();
-    PixelProjection latestProjection;
-    if (!projectWorldPoint(point->worldPoint, latestMap, &latestProjection) ||
-        !case3Enter(*point, latestProjection, latestMap) ||
+    const DepthMap& latestMap = depthMaps_.back();
+    if (!case3Enter(*point, latestProjection, latestMap) ||
         case3MapConsistent(*point, latestProjection, latestMap)) {
         return false;
     }
@@ -496,9 +506,6 @@ bool DynamicObjectDetector::detectCase3(const std::shared_ptr<HistoricalPoint>& 
                     break;
                 }
                 edgeMapIndex = searchMapIndex;
-                cursor->case3Predecessor = next;
-                cursor->case3PredecessorMapId = depthMaps_.at(edgeMapIndex).id;
-                cursor->case3QueryProjection = cursorProjection;
             }
 
             const DepthMap& edgeMap = depthMaps_.at(edgeMapIndex);

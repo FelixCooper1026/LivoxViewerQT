@@ -117,13 +117,13 @@ public:
 
         {
             cap = max_capacity;
-            heap = new PointType_CMP[max_capacity];
+            heap = max_capacity <= 10 ? local : new PointType_CMP[max_capacity];
             heap_size = 0;
         }
 
         ~MANUAL_HEAP()
         {
-            delete[] heap;
+            if (heap != local) delete[] heap;
         }
         void pop()
         {
@@ -158,6 +158,7 @@ public:
         }
 
     private:
+        PointType_CMP local[10];
         PointType_CMP *heap;
         void MoveDown(int heap_index)
         {
