@@ -98,11 +98,12 @@ jobs:
               exit 1
             fi
           done
+          notes_file="$RUNNER_TEMP/release-notes.md"
+          git for-each-ref --format='%(contents)' "refs/tags/$TAG" | sed '1,2d' > "$notes_file"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${files[@]}" --clobber
-            git for-each-ref --format='%(contents)' "refs/tags/$TAG" |
-              gh release edit "$TAG" --notes-file - --draft=false --latest
+            gh release edit "$TAG" --notes-file "$notes_file" --draft=false --latest
           else
             gh release create "$TAG" "${files[@]}" \
-              --verify-tag --title "$TAG" --notes-from-tag --latest
+              --verify-tag --title "$TAG" --notes-file "$notes_file" --latest
           fi
