@@ -3,6 +3,7 @@
 
 #include "PointCloudTypes.h"
 
+#include <cstddef>
 #include <cstdint>
 
 namespace PointCloudProjection {
@@ -21,6 +22,9 @@ PointCloudPoint projectSpherical(uint32_t depthRaw,
                                  uint8_t reflectivity,
                                  uint8_t tag,
                                  const SphericalConfig& config);
+
+void projectCartesianToSphere(PointCloudPoint* points, std::size_t count, float radius);
+void projectCartesianToPlane(PointCloudPoint* points, std::size_t count, float radius);
 
 } // namespace PointCloudProjection
 

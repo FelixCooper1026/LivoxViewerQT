@@ -4367,6 +4367,10 @@ void PointCloudView::setViewPreset(ViewPreset preset)
     case ViewPreset::Top:
         m_orientation = qTop;
         break;
+    case ViewPreset::PlanarProjection:
+        // View the XY plane with +X pointing left and +Y pointing up.
+        m_orientation = QQuaternion::fromAxisAndAngle(QVector3D(0, 1, 0), 180.0f);
+        break;
     }
     m_target = QVector3D(0, 0, 0);
     m_distance = std::min(kDefaultCameraDistance, maximumCameraDistance());

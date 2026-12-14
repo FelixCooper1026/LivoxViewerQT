@@ -291,6 +291,7 @@ void LivoxViewerWindow::onVisualizationFocusedTabChanged(int tabId)
 
     activeVisualizationTabId = tabId;
     pointCloudView = isPointCloudTab(tabId) ? currentPointCloudView() : nullptr;
+    projectionControlsGroup->setVisible(tabId == realtimeVisualizationTabId);
 
     if (isOfflinePointCloudTab(tabId)) {
         bindPlaybackStateToTab(tabId);
