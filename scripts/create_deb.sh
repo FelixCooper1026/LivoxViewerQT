@@ -164,6 +164,9 @@ fi
 
 [ -x "$APP_EXE" ] || die "Executable not found: $APP"
 
+ANGLE_SPACING_EXE="$(dirname "$APP_EXE")/AngleSpacingTool"
+[ -x "$ANGLE_SPACING_EXE" ] || die "Angle spacing reader not found: $ANGLE_SPACING_EXE"
+
 CAPTURE_HELPER_EXE="$BUILD_DIR/$CAPTURE_HELPER"
 
 if [ ! -x "$CAPTURE_HELPER_EXE" ]; then
@@ -191,6 +194,8 @@ log "Copy application files"
 cp "$APP_EXE" "$OPT_DIR/$APP"
 cp "$CAPTURE_HELPER_EXE" "$OPT_DIR/$CAPTURE_HELPER"
 chmod 755 "$OPT_DIR/$CAPTURE_HELPER"
+cp "$ANGLE_SPACING_EXE" "$OPT_DIR/AngleSpacingTool"
+bash "$SCRIPT_DIR/package_angle_spacing_worker.sh" "$ROOT_DIR" "$BUILD_DIR/angle-spacing-worker-deb" "$OPT_DIR"
 
 [ -f "$ROOT_DIR/config.json" ] && cp "$ROOT_DIR/config.json" "$OPT_DIR/"
 [ -f "$ROOT_DIR/mid360_config.json" ] && cp "$ROOT_DIR/mid360_config.json" "$OPT_DIR/"
@@ -209,6 +214,7 @@ log "Copy Qt libraries"
 # Copy libraries required by the application and capture helper.
 copy_ldd_deps "$APP_EXE" "$OPT_DIR/lib"
 copy_ldd_deps "$CAPTURE_HELPER_EXE" "$OPT_DIR/lib"
+copy_ldd_deps "$ANGLE_SPACING_EXE" "$OPT_DIR/lib"
 
 # Include the Qt libraries used by the application.
 for lib in \
@@ -283,6 +289,7 @@ log "Patch RPATH"
 
 patch_rpath "$OPT_DIR/$APP" '$ORIGIN/lib'
 patch_rpath "$OPT_DIR/$CAPTURE_HELPER" '$ORIGIN/lib'
+patch_rpath "$OPT_DIR/AngleSpacingTool" '$ORIGIN/lib'
 
 find "$OPT_DIR/lib" -type f -name "*.so*" | while read -r so; do
     patch_rpath "$so" '$ORIGIN'
@@ -398,6 +405,10 @@ if LD_LIBRARY_PATH="$OPT_DIR/lib:${LD_LIBRARY_PATH:-}" \
     echo "Missing capture helper dependencies:"
     LD_LIBRARY_PATH="$OPT_DIR/lib:${LD_LIBRARY_PATH:-}" ldd "$OPT_DIR/$CAPTURE_HELPER"
     exit 1
+fi
+
+if LD_LIBRARY_PATH="$OPT_DIR/lib" ldd "$OPT_DIR/AngleSpacingTool" | grep 'not found'; then
+    die "Angle spacing reader has missing package libraries"
 fi
 
 echo

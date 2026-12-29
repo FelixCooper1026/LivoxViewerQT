@@ -207,7 +207,7 @@ bool isSlamDialogFailureStatus(SlamStatusCode status)
 
 PointCloudPoint toPointCloudPoint(const SlamPoint& point)
 {
-    PointCloudPoint result;
+    PointCloudPoint result{};
     result.x = point.x;
     result.y = point.y;
     result.z = point.z;
@@ -1814,10 +1814,10 @@ void LivoxViewerWindow::refreshSlamWorldPointCloud()
         // Share the original scan with the export map. Recreate CPU display
         // data only for inspection, using the exact settings of this scan.
         auto restore = [source = segment.points, colors = pointCloudColorConfig(),
-                        filters = pointCloudFilterConfig()] {
-            auto points = displayPoints(source);
+                        filters = filterState.activeConfig()] {
+            auto points = PointCloudFilter::apply(displayPoints(source), filters);
             PointCloudColorizer::apply(points, colors);
-            return PointCloudFilter::apply(points, filters);
+            return points;
         };
         slamPointCloudView->appendPointCloudSegment(std::move(frame.points), segment.correction, std::move(restore));
     };

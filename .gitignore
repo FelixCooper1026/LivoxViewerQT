@@ -86,6 +86,7 @@ scripts/*
 !scripts/package_windows_release.bat
 !scripts/create_deb.sh
 !scripts/create_appimage.sh
+!scripts/package_angle_spacing_worker.sh
 !scripts/build_qt_linux.sh
 !scripts/ChineseSimplified.isl
 

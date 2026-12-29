@@ -237,6 +237,12 @@ QVector<QColor> elevationColorScaleStops()
     return colors;
 }
 
+const QVector<QColor>& tagColorScaleStops()
+{
+    static const QVector<QColor> colors = reflectivityColorScaleStops(ReflectivityTurbo);
+    return colors;
+}
+
 PointCloudPipelineLegend apply(QVector<PointCloudPoint>& points, const Config& config)
 {
     PointCloudPipelineLegend legend;
@@ -252,12 +258,33 @@ PointCloudPipelineLegend apply(QVector<PointCloudPoint>& points, const Config& c
         }
     }
 
+    if (config.mode == kColorByTag) {
+        const int span = config.tagColorMax - config.tagColorMin;
+        const auto& palette = reflectivityLookupTables()[ReflectivityTurbo];
+        std::array<Rgb, 256> tagColors;
+        for (int tag = 0; tag < int(tagColors.size()); ++tag) {
+            const int value = std::clamp(tag - config.tagColorMin, 0, span);
+            tagColors[tag] = palette[(value * 255 + span / 2) / span];
+        }
+        for (PointCloudPoint& point : points) {
+            if (point.highlightedNoise) continue;
+            const Rgb& color = tagColors[point.tag];
+            point.r = color.r;
+            point.g = color.g;
+            point.b = color.b;
+        }
+        legend.minValue = float(config.tagColorMin);
+        legend.maxValue = float(config.tagColorMax);
+        return legend;
+    }
+
     if (points.isEmpty()) {
         return legend;
     }
 
     if (config.mode == kColorByReflectivity) {
         for (PointCloudPoint& point : points) {
+            if (point.highlightedNoise) continue;
             calculateReflectivityColor(point.reflectivity, config.reflectivityColorScale, point.r, point.g, point.b);
         }
         legend.minValue = 0.0f;
@@ -267,6 +294,7 @@ PointCloudPipelineLegend apply(QVector<PointCloudPoint>& points, const Config& c
         const float minD = config.distanceColorMin;
         const float maxD = config.distanceColorMax;
         for (PointCloudPoint& point : points) {
+            if (point.highlightedNoise) continue;
             const float d = std::sqrt(point.x * point.x + point.y * point.y + point.z * point.z);
             float t = (d - minD) / (maxD - minD);
             t = std::clamp(t, 0.0f, 1.0f);
@@ -295,6 +323,7 @@ PointCloudPipelineLegend apply(QVector<PointCloudPoint>& points, const Config& c
         const float minZ = config.elevationColorMin;
         const float maxZ = config.elevationColorMax;
         for (PointCloudPoint& point : points) {
+            if (point.highlightedNoise) continue;
             float t = (point.z - minZ) / (maxZ - minZ);
             t = std::clamp(t, 0.0f, 1.0f);
             const Rgb color = interpolateColor(kElevationColorScale, t);
@@ -307,6 +336,7 @@ PointCloudPipelineLegend apply(QVector<PointCloudPoint>& points, const Config& c
         legend.visible = true;
     } else if (config.mode == kColorSolid) {
         for (PointCloudPoint& point : points) {
+            if (point.highlightedNoise) continue;
             point.r = config.solidColor.redF();
             point.g = config.solidColor.greenF();
             point.b = config.solidColor.blueF();
@@ -315,6 +345,7 @@ PointCloudPipelineLegend apply(QVector<PointCloudPoint>& points, const Config& c
     } else if (config.mode == kColorByLine) {
         QVector<int> usedLines;
         for (PointCloudPoint& point : points) {
+            if (point.highlightedNoise) continue;
             const int line = int(point.line);
             const QColor color = config.lineColors.at(line % config.lineColors.size());
             point.r = color.redF();

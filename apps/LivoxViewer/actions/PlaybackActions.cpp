@@ -1,4 +1,5 @@
 #include "LivoxViewerWindow.h"
+#include "dialogs/AngleSpacingDialog.h"
 
 #include <QShortcut>
 
@@ -32,6 +33,11 @@ void LivoxViewerWindow::createPlaybackActions(QMenu* toolsMenu)
     connect(playbackState.modeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
             this, &LivoxViewerWindow::playbackSetModeIndex);
     toolsMenu->addAction(actionShowImuCharts);
+    auto* angleSpacing = toolsMenu->addAction(QStringLiteral("角度分辨率分析…"));
+    angleSpacing->setObjectName(QStringLiteral("actionAngleSpacing"));
+    connect(angleSpacing, &QAction::triggered, this, [this] {
+        showAngleSpacingDialog(this, playbackState.active ? playbackState.path : QString());
+    });
 
     // 点云滤波
     QAction* actionPointCloudFilter = toolsMenu->addAction("点云滤波...");

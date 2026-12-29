@@ -728,14 +728,15 @@ void LivoxViewerWindow::showLvx2PlaybackFrame(int playbackFrameIndex)
         }
 
         const int mode = effectiveColorMode();
-        if (mode == ColorByReflectivity) {
-            pointCloudView->setLegend(ColorByReflectivity,
-                                      0.0f,
-                                      255.0f,
+        if (mode == ColorByReflectivity || mode == ColorByTag) {
+            const bool tag = mode == ColorByTag;
+            pointCloudView->setLegend(mode,
+                                      tag ? tagLegendMin : 0,
+                                      tag ? tagLegendMax : 255,
                                       true,
                                       {},
                                       {},
-                                      PointCloudColorizer::reflectivityColorScaleStops(reflectivityColorScale));
+                                      pointCloudLegendGradient(mode));
         } else if (mode == ColorByDistance) {
             pointCloudView->setLegend(ColorByDistance, distanceLegendMin, distanceLegendMax, true);
         } else if (mode == ColorByElevation) {

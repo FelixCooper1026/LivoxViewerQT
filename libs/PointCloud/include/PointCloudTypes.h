@@ -9,7 +9,8 @@ struct PointCloudPoint {
     uint8_t reflectivity;
     uint8_t tag;
     uint8_t line;
-    bool spherical;
+    bool spherical : 1;
+    bool highlightedNoise : 1;
     float theta;
     float phi;
     float depth;

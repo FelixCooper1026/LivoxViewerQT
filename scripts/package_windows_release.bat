@@ -254,6 +254,28 @@ if errorlevel 1 (
     exit /b 1
 )
 
+echo Bundle angle spacing analysis...
+if not defined LIVOX_ANGLE_SPACING_PYTHON set "LIVOX_ANGLE_SPACING_PYTHON=python"
+copy /y "%BUILD_EXE_DIR%\AngleSpacingTool.exe" "%PORTABLE_DIR%\" >nul
+if errorlevel 1 (
+    echo ERROR: AngleSpacingTool.exe was not staged by the Viewer build.
+    exit /b 1
+)
+"%LIVOX_ANGLE_SPACING_PYTHON%" -m PyInstaller --noconfirm --onedir --name angle-spacing-worker ^
+    --exclude-module tkinter --collect-submodules scipy._lib.array_api_compat.numpy ^
+    --distpath "%PORTABLE_DIR%" ^
+    --workpath "%BUILD_DIR%\angle-spacing-worker" --specpath "%BUILD_DIR%\angle-spacing-worker" ^
+    "%ROOT_DIR%\tools\AngleSpacingTool\angle_spacing.py"
+if errorlevel 1 (
+    echo ERROR: Failed to bundle angle spacing analysis using Python 3.12.
+    echo Use an isolated Python environment with tools\AngleSpacingTool\requirements-package-build.txt installed.
+    exit /b 1
+)
+if not exist "%PORTABLE_DIR%\angle-spacing-worker\angle-spacing-worker.exe" (
+    echo ERROR: Bundled angle spacing worker is missing.
+    exit /b 1
+)
+
 echo Copy OpenCV runtime...
 copy /y "%BUILD_EXE_DIR%\%OPENCV_RUNTIME_NAME%" "%PORTABLE_DIR%\" >nul
 if errorlevel 1 (

@@ -1,5 +1,6 @@
 #include "LivoxViewerWindow.h"
 #include "dialogs/ImuVisualizationDialog.h"
+#include "dialogs/DialogWindowUtils.h"
 #include "PushMsgParser.h"
 
 #include <QLabel>
@@ -86,18 +87,10 @@ void LivoxViewerWindow::onImuDisplayButtonClicked()
 
 void LivoxViewerWindow::onActionShowImuCharts()
 {
-    if (imuState.visualizationDialog) {
-        imuState.visualizationDialog->show();
-        imuState.visualizationDialog->raise();
-        imuState.visualizationDialog->activateWindow();
-        return;
+    if (!imuState.visualizationDialog) {
+        imuState.visualizationDialog = new ImuVisualizationDialog(this);
     }
-
-    auto* dialog = new ImuVisualizationDialog(this);
-    dialog->setAttribute(Qt::WA_DeleteOnClose);
-    imuState.visualizationDialog = dialog;
-    dialog->resize(1180, 760);
-    dialog->show();
+    DialogWindowUtils::showAndActivate(imuState.visualizationDialog);
 }
 
 ImuVisualizationSamplesSnapshot LivoxViewerWindow::imuVisualizationSamplesSnapshot(uint32_t handle, double visibleWindowSec)

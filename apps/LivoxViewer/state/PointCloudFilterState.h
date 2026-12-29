@@ -1,38 +1,24 @@
 #ifndef LIVOXVIEWER_POINTCLOUDFILTERSTATE_H
 #define LIVOXVIEWER_POINTCLOUDFILTERSTATE_H
 
-#include <QVector>
-#include <cstdint>
+#include "PointCloudFilter.h"
 
-class QCheckBox;
+#include <QPointer>
+
 class QDialog;
 class QLabel;
-class QListWidget;
-class QPushButton;
-class QSpinBox;
 
 struct PointCloudFilterState
 {
-    bool showNoisePoints = false;
-    bool removeNoisePoints = false;
+    PointCloudFilter::Config config;
+    QPointer<QDialog> dialog;
+    QPointer<QLabel> timing;
 
-    int tagVal76 = 0;
-    int tagVal54 = 0;
-    int tagVal32 = 0;
-    int tagVal10 = 0;
-    QVector<uint8_t> noiseFilterTags;
-
-    QDialog* dialog = nullptr;
-    QSpinBox* spin76 = nullptr;
-    QSpinBox* spin54 = nullptr;
-    QSpinBox* spin32 = nullptr;
-    QSpinBox* spin10 = nullptr;
-    QLabel* tagLabel = nullptr;
-    QCheckBox* showNoiseCheck = nullptr;
-    QCheckBox* removeNoiseCheck = nullptr;
-    QListWidget* noiseFilterList = nullptr;
-    QPushButton* addNoiseFilterButton = nullptr;
-    QPushButton* removeNoiseFilterButton = nullptr;
+    const PointCloudFilter::Config& activeConfig() const
+    {
+        static const PointCloudFilter::Config disabled;
+        return dialog.isNull() ? disabled : config;
+    }
 };
 
 #endif // LIVOXVIEWER_POINTCLOUDFILTERSTATE_H

@@ -61,10 +61,6 @@ void projectCartesianToSphere(PointCloudPoint* points, std::size_t count, float 
 {
     for (std::size_t i = 0; i < count; ++i) {
         PointCloudPoint& point = points[i];
-        if (point.spherical) {
-            continue;
-        }
-
         const float distanceSquared = point.x * point.x + point.y * point.y + point.z * point.z;
         if (distanceSquared == 0.0f) {
             continue;
@@ -84,6 +80,10 @@ void projectCartesianToPlane(PointCloudPoint* points, std::size_t count, float r
     for (std::size_t i = 0; i < count; ++i) {
         PointCloudPoint& point = points[i];
         if (point.spherical) {
+            if (point.depth == 0.0f) continue;
+            point.x = radius * (point.phi > 180.0f ? point.phi - 360.0f : point.phi) / 180.0f;
+            point.y = radius * (90.0f - point.theta) / 90.0f;
+            point.z = 0.0f;
             continue;
         }
 

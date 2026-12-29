@@ -9,6 +9,8 @@
 
 namespace PointCloudColorizer {
 
+constexpr int kColorByTag = 5;
+
 enum ReflectivityColorScale {
     ReflectivityBGYR = 0,
     ReflectivityRainbow = 1,
@@ -37,12 +39,15 @@ struct Config {
     };
     float distanceColorMin = 0.0f;
     float distanceColorMax = 100.0f;
+    int tagColorMin = 0;
+    int tagColorMax = 255;
     float elevationColorMin = -5.0f;
     float elevationColorMax = 5.0f;
 };
 
 QVector<QColor> reflectivityColorScaleStops(int scale);
 QVector<QColor> elevationColorScaleStops();
+const QVector<QColor>& tagColorScaleStops();
 
 PointCloudPipelineLegend apply(QVector<PointCloudPoint>& points, const Config& config);
 

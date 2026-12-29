@@ -10,10 +10,6 @@
 void LivoxViewerWindow::decodePointCloudPacket(uint32_t handle, uint8_t dev_type, const LivoxLidarEthernetPacket* packet)
 {
     PointCloudDecoder::DecodeOptions options;
-    options.depthProjectionEnabled = projectionDepthEnabled;
-    options.depthMeters = projectionDepthMeters;
-    options.planarProjectionEnabled = planarProjectionEnabled;
-    options.planarRadius = planarProjectionRadius;
     options.lineCount = LivoxCore::lineCountForDeviceType(dev_type);
 
     PointCloudFrame frame;
@@ -53,18 +49,35 @@ PointCloudColorizer::Config LivoxViewerWindow::pointCloudColorConfig() const
     colorConfig.lineColors = lineColors;
     colorConfig.distanceColorMin = distanceLegendMin;
     colorConfig.distanceColorMax = distanceLegendMax;
+    colorConfig.tagColorMin = tagLegendMin;
+    colorConfig.tagColorMax = tagLegendMax;
     colorConfig.elevationColorMin = elevationLegendMin;
     colorConfig.elevationColorMax = elevationLegendMax;
     return colorConfig;
 }
 
-PointCloudFilter::Config LivoxViewerWindow::pointCloudFilterConfig() const
-{
-    return {filterState.showNoisePoints, filterState.removeNoisePoints, filterState.noiseFilterTags};
-}
-
 void LivoxViewerWindow::applyPointCloudPipeline(PointCloudFrame& frame, PointCloudView* targetView)
 {
+    const auto& filters = filterState.activeConfig();
+    if (filters.enabled()) {
+        const bool report = filterState.timing && targetView == pointCloudView;
+        QElapsedTimer timer;
+        if (report) timer.start();
+        frame.points = PointCloudFilter::apply(std::move(frame.points), filters);
+        if (report) {
+            filterState.timing->setText(QString("滤波耗时：%1ms").arg(timer.nsecsElapsed() / 1.0e6, 0, 'f', 2));
+        }
+    }
+
+    // Spatial filters use meters in the original cloud, before display projection.
+    if (targetView == realtimePointCloudView) {
+        if (planarProjectionEnabled) {
+            PointCloudProjection::projectCartesianToPlane(frame.points.data(), frame.points.size(), planarProjectionRadius);
+        } else if (projectionDepthEnabled) {
+            PointCloudProjection::projectCartesianToSphere(frame.points.data(), frame.points.size(), projectionDepthMeters);
+        }
+    }
+
     const auto colorConfig = pointCloudColorConfig();
 
     const PointCloudPipelineLegend legend = PointCloudColorizer::apply(frame.points, colorConfig);
@@ -76,14 +89,8 @@ void LivoxViewerWindow::applyPointCloudPipeline(PointCloudFrame& frame, PointClo
                               legend.visible,
                               legend.lineColors,
                               legend.lineNumbers,
-                              colorConfig.mode == ColorByReflectivity
-                                  ? PointCloudColorizer::reflectivityColorScaleStops(reflectivityColorScale)
-                                  : (colorConfig.mode == ColorByElevation
-                                         ? PointCloudColorizer::elevationColorScaleStops()
-                                         : QVector<QColor>()));
+                              pointCloudLegendGradient(colorConfig.mode));
     }
-
-    frame.points = PointCloudFilter::apply(frame.points, pointCloudFilterConfig());
 }
 
 void LivoxViewerWindow::onRenderTick()
@@ -217,19 +224,11 @@ void LivoxViewerWindow::onRenderTick()
     }
 
     if (pointCloudRecordingDue && !recordingFrame.points.isEmpty()) {
-        applyPointCloudPipeline(recordingFrame, realtimePointCloudView);
         handlePointCloudRecording(recordingFrame, now_ns);
     }
 
     for (auto it = displaySegments.begin(); it != displaySegments.end(); ++it) {
         PointCloudFrame& segment = it.value();
-        if (planarProjectionEnabled) {
-            PointCloudProjection::projectCartesianToPlane(
-                segment.points.data(), static_cast<std::size_t>(segment.points.size()), planarProjectionRadius);
-        } else if (projectionDepthEnabled) {
-            PointCloudProjection::projectCartesianToSphere(
-                segment.points.data(), static_cast<std::size_t>(segment.points.size()), projectionDepthMeters);
-        }
         applyPointCloudPipeline(segment, realtimePointCloudView);
         realtimePointCloudView->appendPointCloudSegment(std::move(segment.points));
         realtimePointCloudSegmentTimestamps.enqueue(segment.timestamp);

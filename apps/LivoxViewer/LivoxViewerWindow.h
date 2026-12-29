@@ -278,6 +278,7 @@ private:
     void applyUiTheme();
     bool shouldUseDarkTheme() const;
     int effectiveColorMode() const;
+    QVector<QColor> pointCloudLegendGradient(int mode) const;
     void updatePointCloudLegend();
     void recolorPointCloudViews();
     void applyPointCloudBackground();
@@ -295,7 +296,6 @@ private:
     void decodePointCloudPacket(uint32_t handle, uint8_t dev_type, const LivoxLidarEthernetPacket* packet);
     void resetRealtimePointCloudWindow();
     PointCloudColorizer::Config pointCloudColorConfig() const;
-    PointCloudFilter::Config pointCloudFilterConfig() const;
     void invalidateRealtimePointCloudProjection();
     void applyPointCloudPipeline(PointCloudFrame& frame, PointCloudView* targetView = nullptr);
     bool loadLvxPlaybackFile(const QString& filePath);
@@ -358,7 +358,8 @@ private:
         ColorByDistance = 1,
         ColorByElevation = 2,
         ColorSolid = 3,
-        ColorByLine = 4
+        ColorByLine = 4,
+        ColorByTag = PointCloudColorizer::kColorByTag
     };
 
     enum ThemeMode {
@@ -633,6 +634,8 @@ private:
     PointCloudView::EdlConfig pointCloudEdlConfig;
     float distanceLegendMin = 0.0f;
     float distanceLegendMax = 100.0f;
+    int tagLegendMin = 0;
+    int tagLegendMax = 255;
     float elevationLegendMin = -5.0f;
     float elevationLegendMax = 5.0f;
     static constexpr float projectionDepthMeters = 5.0f;
@@ -709,13 +712,6 @@ private:
 
     // 点云滤波功能
     PointCloudFilterState filterState;
-
-    // 工具：组合/匹配 tag
-    uint8_t makeFilterTag() const {
-        return uint8_t((filterState.tagVal76 & 0x3) << 6 | (filterState.tagVal54 & 0x3) << 4 | (filterState.tagVal32 & 0x3) << 2 | (filterState.tagVal10 & 0x3));
-    }
-    // 更新滤噪列表显示
-    void updateNoiseFilterList();
 
     // 设备发现相关
     void startLidarDiscovery();

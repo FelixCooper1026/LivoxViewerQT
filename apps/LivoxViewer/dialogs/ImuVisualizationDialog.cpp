@@ -23,6 +23,7 @@
 #include <QPen>
 #include <QPushButton>
 #include <QComboBox>
+#include <QScreen>
 #include <QShortcut>
 #include <QSignalBlocker>
 #include <QSlider>
@@ -207,7 +208,7 @@ QWidget* createInlineLegend(QWidget* parent,
 } // namespace
 
 ImuVisualizationDialog::ImuVisualizationDialog(LivoxViewerWindow* owner, bool embedded)
-    : QDialog(owner)
+    : QDialog(embedded ? owner : nullptr)
     , m_owner(owner)
     , m_embedded(embedded)
 {
@@ -216,10 +217,13 @@ ImuVisualizationDialog::ImuVisualizationDialog(LivoxViewerWindow* owner, bool em
         setWindowFlags(Qt::Widget);
         setMinimumSize(200, 200);
     } else {
+        setAttribute(Qt::WA_QuitOnClose, false);
+        setAttribute(Qt::WA_DeleteOnClose);
         DialogWindowUtils::enableTopLevelWindowControls(this);
         setWindowTitle(QStringLiteral("IMU数据可视化"));
         setMinimumSize(1180, 700);
-        resize(1380, 780);
+        resize(1180, 760);
+        move(owner->screen()->availableGeometry().center() - rect().center());
     }
 
     QVBoxLayout* root = new QVBoxLayout(this);

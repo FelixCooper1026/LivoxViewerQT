@@ -226,6 +226,9 @@ APP_EXE="$APPDIR/usr/bin/$APP"
 CAPTURE_HELPER_EXE="$APPDIR/usr/bin/$CAPTURE_HELPER"
 [ -x "$CAPTURE_HELPER_EXE" ] || die "Capture helper not found or not executable: $CAPTURE_HELPER_EXE"
 
+ANGLE_SPACING_EXE="$APPDIR/usr/bin/AngleSpacingTool"
+[ -x "$ANGLE_SPACING_EXE" ] || die "Angle spacing reader not found: $ANGLE_SPACING_EXE"
+
 log "Validate or create desktop file"
 
 DESKTOP_DIR="$APPDIR/usr/share/applications"
@@ -315,6 +318,10 @@ if ldd "$CAPTURE_HELPER_EXE" | grep -q "not found"; then
     die "Capture helper has missing dynamic libraries before linuxdeployqt"
 fi
 
+if ldd "$ANGLE_SPACING_EXE" | grep 'not found'; then
+    die "Angle spacing reader has missing dynamic libraries before linuxdeployqt"
+fi
+
 # Check Qt library dependency visibility. This catches the common libQt6Core.so.6 => not found problem.
 if [ -f "$QT_DIR/lib/libQt6SerialPort.so.6" ]; then
     echo
@@ -339,6 +346,7 @@ export VERSION="$APP_VERSION"
 linuxdeployqt "$DESKTOP_FILE" \
     -unsupported-allow-new-glibc \
     -executable="$CAPTURE_HELPER_EXE" \
+    -executable="$ANGLE_SPACING_EXE" \
     -bundle-non-qt-libs \
     -verbose=3
 
@@ -351,6 +359,13 @@ for lib in libssl libcrypto; do
     [ -f "$dep" ] || die "Qt TLS plugin must be linked to $lib"
     cp -L "$dep" "$APPDIR/usr/lib/"
 done
+
+log "Bundle angle spacing worker"
+
+# Keep PyInstaller libraries outside linuxdeployqt's dependency scan.
+bash "$SCRIPT_DIR/package_angle_spacing_worker.sh" "$SOURCE_DIR" "$BUILD_DIR/angle-spacing-worker-appimage" "$APPDIR/usr/bin"
+rm "$APPDIR/usr/bin/angle-spacing/"{angle_spacing,report_zh,technical_report_zh}.py
+rmdir "$APPDIR/usr/bin/angle-spacing"
 
 log "Create AppImage launcher"
 

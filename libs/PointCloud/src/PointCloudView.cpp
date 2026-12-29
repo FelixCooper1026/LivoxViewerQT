@@ -1,4 +1,5 @@
 #include "PointCloudView.h"
+#include "PointCloudColorizer.h"
 #include "PointCloudEdlRenderer.h"
 
 #include <algorithm>
@@ -2569,11 +2570,18 @@ void PointCloudView::paintGL()
              case 2: title = "Elevation"; break;
              case 3: title = "Color"; break;
              case 4: title = "Line"; break;
+             case PointCloudColorizer::kColorByTag: title = "Tag"; break;
              default: title = "Unknown"; break;
          }
+         const bool byteLegend = m_legendMode == 0 || m_legendMode == PointCloudColorizer::kColorByTag;
+         const int byteMin = int(m_legendMin);
+         const int byteSpan = int(m_legendMax) - byteMin;
+         const int byteIntervals = std::min(5, byteSpan);
          QStringList tickLabels;
-         if (m_legendMode == 0) {
-             tickLabels = {"255", "204", "153", "102", "51", "0"};
+         if (byteLegend) {
+             for (int i = byteIntervals; i >= 0; --i) {
+                 tickLabels.append(QString::number(byteMin + (i * byteSpan + byteIntervals / 2) / byteIntervals));
+             }
          } else if (m_legendMode == 1 || m_legendMode == 2) {
              auto fmt = [](float v) { return QString::number(v, 'f', 2); };
              tickLabels = { fmt(m_legendMax), fmt((m_legendMin + m_legendMax) * 0.5f), fmt(m_legendMin) };
@@ -2606,7 +2614,7 @@ void PointCloudView::paintGL()
              grad.setColorAt(0.75, QColor(  0, 255, 255));
              grad.setColorAt(1.00, QColor(  0,   0, 255));
          };
-         if (m_legendMode == 0) addGradientStops();
+         if (byteLegend) addGradientStops();
          else if (m_legendMode == 1) addDistanceStops();
          else if (m_legendMode == 2) addGradientStops();
          else { grad.setColorAt(0.0, Qt::white); grad.setColorAt(1.0, Qt::white); }
@@ -2626,13 +2634,10 @@ void PointCloudView::paintGL()
              painter.drawLine(barRect.right() + 2, y, barRect.right() + 2 + tickLen, y);
              painter.drawText(barRect.right() + 2 + tickLen + labelSpacing, y + 4, label);
          };
-         if (m_legendMode == 0) {
-             drawTick(1.0f,  "255");
-             drawTick(0.8f,  "204");
-             drawTick(0.6f,  "153");
-             drawTick(0.4f,  "102");
-             drawTick(0.2f,  "51");
-             drawTick(0.0f,  "0");
+         if (byteLegend) {
+             for (const QString& label : tickLabels) {
+                 drawTick(float(label.toInt() - byteMin) / byteSpan, label);
+             }
          } else if (m_legendMode == 1 || m_legendMode == 2) {
              auto fmt = [](float v) { return QString::number(v, 'f', 2); };
              drawTick(1.0f, fmt(m_legendMax));
@@ -3003,14 +3008,15 @@ void PointCloudView::uploadPointCloudSegment(PointCloudSegment& segment)
 
     // Store an index only when the original RGB can be recovered exactly.
     // Distance gradients, noise highlights and arbitrary colors can use full RGB.
-    bool indexed = m_legendMode == 0;
+    const bool colorByTag = m_legendMode == PointCloudColorizer::kColorByTag;
+    bool indexed = m_legendMode == 0 || colorByTag;
     QVector3D lo(points[0].x, points[0].y, points[0].z), hi = lo;
     for (const auto& p : points) {
         lo.setX(std::min(lo.x(), p.x)); hi.setX(std::max(hi.x(), p.x));
         lo.setY(std::min(lo.y(), p.y)); hi.setY(std::max(hi.y(), p.y));
         lo.setZ(std::min(lo.z(), p.z)); hi.setZ(std::max(hi.z(), p.z));
         if (indexed) {
-            auto& entry = m_segmentPalette[p.reflectivity];
+            auto& entry = m_segmentPalette[colorByTag ? p.tag : p.reflectivity];
             if (!entry.w()) {
                 entry = QVector4D(p.r, p.g, p.b, 1.f);
                 m_segmentPaletteDirty = true;
@@ -3081,7 +3087,7 @@ void PointCloudView::uploadPointCloudSegment(PointCloudSegment& segment)
         QVector<PaletteVertex> vertices;
         vertices.reserve(count);
         for (const auto& p : points)
-            vertices.push_back({p.x, p.y, p.z, p.reflectivity, quint8(segment.slot), 0});
+            vertices.push_back({p.x, p.y, p.z, colorByTag ? p.tag : p.reflectivity, quint8(segment.slot), 0});
         batch.vbo.write(segment.first * stride, vertices.constData(), count * stride);
     } else {
         QVector<Vertex> vertices;

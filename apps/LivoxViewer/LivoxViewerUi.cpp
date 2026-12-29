@@ -9,7 +9,6 @@
 #include <QVariant>
 #include <QHeaderView>
 #include <QFont>
-#include <QListWidget>
 #include <QPalette>
 
 namespace {
@@ -473,24 +472,6 @@ void LivoxViewerWindow::onTabChanged(int index)
     }
 }
 
-
-void LivoxViewerWindow::updateNoiseFilterList()
-{
-    if (!filterState.noiseFilterList) return;
-
-    filterState.noiseFilterList->clear();
-    for (uint8_t tag : filterState.noiseFilterTags) {
-        QString itemText = QString("Tag值: %1").arg(tag);
-        QListWidgetItem* item = new QListWidgetItem(itemText);
-        item->setData(Qt::UserRole, tag);
-        filterState.noiseFilterList->addItem(item);
-    }
-
-    // 更新移除按钮状态
-    if (filterState.removeNoiseFilterButton) {
-        filterState.removeNoiseFilterButton->setEnabled(!filterState.noiseFilterTags.isEmpty());
-    }
-}
 
 void LivoxViewerWindow::refreshNetworkInterfaces()
 {

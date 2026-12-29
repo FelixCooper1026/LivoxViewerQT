@@ -346,7 +346,7 @@ void LivoxViewerWindow::onVisualizationFocusedTabChanged(int tabId)
     updateLvx2PlaybackUi();
     updateSlamControlBarUi();
 
-    if (isOfflinePointCloudTab(tabId) && playbackState.active && playbackState.frame < 0) {
-        showLvx2PlaybackFrame(0);
+    if (isOfflinePointCloudTab(tabId) && playbackState.active && playbackState.slidingWindowStart < 0) {
+        showLvx2PlaybackFrame(std::max(0, playbackState.frame));
     }
 }

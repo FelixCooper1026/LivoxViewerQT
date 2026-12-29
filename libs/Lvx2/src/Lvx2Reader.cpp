@@ -24,8 +24,9 @@ uint64_t parseTimestampValue(uint64_t raw)
 
 namespace Lvx2 {
 
-Lvx2Reader::Lvx2Reader(bool frameCacheEnabled, const std::atomic_bool* cancellationRequested)
+Lvx2Reader::Lvx2Reader(bool frameCacheEnabled, const std::atomic_bool* cancellationRequested, bool applyDeviceExtrinsics)
     : frameCacheEnabled_(frameCacheEnabled)
+    , applyDeviceExtrinsics_(applyDeviceExtrinsics)
     , cancellationRequested_(cancellationRequested)
 {
 }
@@ -225,7 +226,7 @@ bool Lvx2Reader::readFrame(int frameIndex,
 
         const auto extrinsicIt = extrinsics_.constFind(packageHeader.lidar_id);
         const Playback::Extrinsic* extrinsic =
-            (extrinsicIt == extrinsics_.constEnd()) ? nullptr : &extrinsicIt.value();
+            (!applyDeviceExtrinsics_ || extrinsicIt == extrinsics_.constEnd()) ? nullptr : &extrinsicIt.value();
         Lvx2PointParser::appendPackagePoints(packageHeader,
                                              payload,
                                              extrinsic,

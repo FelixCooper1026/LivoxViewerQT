@@ -346,6 +346,7 @@ set(SOURCES
     apps/LivoxViewer/actions/FileActions.cpp
     apps/LivoxViewer/actions/StatusRuntime.cpp
     apps/LivoxViewer/dialogs/FormatConvertDialog.cpp
+    apps/LivoxViewer/dialogs/AngleSpacingDialog.cpp
     apps/LivoxViewer/dialogs/FirmwareUpgradeDialog.cpp
     apps/LivoxViewer/dialogs/PointCloudFilterDialog.cpp
     apps/LivoxViewer/dialogs/DataCaptureDialogs.cpp
@@ -894,6 +895,63 @@ elseif(IS_WINDOWS)
     endif()
 endif()
 
+# Offline angular-spacing input adapter. No SLAM backends, IMU requirement or GUI.
+add_executable(AngleSpacingTool EXCLUDE_FROM_ALL
+    tools/AngleSpacingTool/main.cpp
+    libs/LivoxCore/src/LidarParameterService.cpp
+    libs/Lvx/src/LvxReader.cpp
+    libs/Lvx/src/LvxPointParser.cpp
+    libs/Lvx2/src/Lvx2Reader.cpp
+    libs/Lvx2/src/Lvx2PointParser.cpp
+    libs/Pcap/src/ImuParser.cpp
+    libs/Pcap/src/PcapUdpPacket.cpp
+    libs/Pcap/src/PointParser.cpp
+    libs/Pcap/src/PushMsgParser.cpp
+    libs/Rosbag/src/RosbagReader.cpp
+    libs/Rosbag/src/Ros2BagReader.cpp
+    libs/Rosbag/src/RosMessageParsers.cpp
+    libs/Slam/src/Core/FastLioInputSynchronizer.cpp
+    libs/Slam/src/Io/PcapSlamSource.cpp
+    libs/Slam/src/Io/RosbagSlamSource.cpp
+)
+set_target_properties(AngleSpacingTool PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/angle-spacing")
+
+# Stage the shared analysis backend next to the Viewer.
+add_dependencies(LivoxViewerQT AngleSpacingTool)
+set(ANGLE_SPACING_SCRIPTS
+    "${CMAKE_CURRENT_SOURCE_DIR}/tools/AngleSpacingTool/angle_spacing.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tools/AngleSpacingTool/report_zh.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tools/AngleSpacingTool/technical_report_zh.py")
+set(ANGLE_SPACING_STAGE_COMMANDS
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different $<TARGET_FILE:AngleSpacingTool>
+        "$<TARGET_FILE_DIR:LivoxViewerQT>/$<TARGET_FILE_NAME:AngleSpacingTool>"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:LivoxViewerQT>/angle-spacing"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${ANGLE_SPACING_SCRIPTS}
+        "$<TARGET_FILE_DIR:LivoxViewerQT>/angle-spacing")
+add_custom_command(TARGET LivoxViewerQT POST_BUILD ${ANGLE_SPACING_STAGE_COMMANDS} VERBATIM)
+target_include_directories(AngleSpacingTool PRIVATE
+    $<TARGET_PROPERTY:SlamReplayTool,INCLUDE_DIRECTORIES>)
+target_link_libraries(AngleSpacingTool PRIVATE
+    Qt${QT_VERSION_MAJOR}::Core Qt${QT_VERSION_MAJOR}::Gui Qt${QT_VERSION_MAJOR}::Sql
+    third_party_lz4 mcap_reader_support)
+if(MSVC)
+    target_compile_options(AngleSpacingTool PRIVATE /utf-8 /W4)
+    target_compile_definitions(AngleSpacingTool PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN)
+endif()
+if(IS_WINDOWS)
+    target_link_libraries(AngleSpacingTool PRIVATE ws2_32
+        "${NPCAP_SDK_DIR}/Lib/x64/wpcap.lib" "${NPCAP_SDK_DIR}/Lib/x64/Packet.lib")
+    if(MSVC)
+        target_link_libraries(AngleSpacingTool PRIVATE delayimp)
+        target_link_options(AngleSpacingTool PRIVATE /DELAYLOAD:wpcap.dll)
+    elseif(MINGW)
+        target_link_libraries(AngleSpacingTool PRIVATE delayimp)
+        target_link_options(AngleSpacingTool PRIVATE -Wl,--delayload=wpcap.dll)
+    endif()
+elseif(IS_LINUX)
+    target_link_libraries(AngleSpacingTool PRIVATE ${PCAP_LIBRARY})
+endif()
+
 # =============================================================================
 # 构建后处理
 # =============================================================================
@@ -949,6 +1007,9 @@ endif()
 include(GNUInstallDirs)
 
 # 安装可执行文件
+install(TARGETS AngleSpacingTool RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(FILES ${ANGLE_SPACING_SCRIPTS} DESTINATION ${CMAKE_INSTALL_BINDIR}/angle-spacing)
+
 install(TARGETS LivoxViewerQT
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
     BUNDLE DESTINATION .

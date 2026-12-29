@@ -13,7 +13,8 @@ namespace Lvx2 {
 class Lvx2Reader final : public Playback::Source {
 public:
     explicit Lvx2Reader(bool frameCacheEnabled = true,
-                        const std::atomic_bool* cancellationRequested = nullptr);
+                        const std::atomic_bool* cancellationRequested = nullptr,
+                        bool applyDeviceExtrinsics = true);
     ~Lvx2Reader() override;
 
     bool load(const QString& filePath) override;
@@ -42,6 +43,7 @@ private:
     std::unique_ptr<QFile> playbackFile_;
     uint64_t frameDurationNs_ = 50000000ULL;
     bool frameCacheEnabled_ = true;
+    bool applyDeviceExtrinsics_ = true;
     const std::atomic_bool* cancellationRequested_ = nullptr;
 };
 

@@ -842,7 +842,7 @@ QWidget* LivoxViewerWindow::createViewerToolbar(QWidget* parent)
     displayGroup->addPrimaryWidget(pointSizeRow);
 
     colorModeCombo = new QComboBox(displayGroup);
-    colorModeCombo->addItems({"反射率", "距离", "高度", "纯色", "线号"});
+    colorModeCombo->addItems({"反射率", "距离", "高度", "纯色", "线号", "Tag"});
     colorModeCombo->setCurrentIndex(colorMode);
     colorModeCombo->setToolTip("点云着色模式");
     QWidget* colorModeRow = createIconLabeledWidget(":/icons/paint_bucket.svg", "点云着色模式", colorModeCombo, displayGroup, toolbarIconSize);
@@ -864,7 +864,9 @@ QWidget* LivoxViewerWindow::createViewerToolbar(QWidget* parent)
     addWidgetAction(displayGroup->moreMenu(), "点大小", cloneSpinBox(pointSizeSpin, displayGroup->moreMenu()));
     displayGroup->moreMenu()->addMenu(pointOpacityMenu);
     QComboBox* overflowColorMode = new QComboBox(displayGroup->moreMenu());
-    overflowColorMode->addItems({"反射率", "距离", "高度", "纯色", "线号"});
+    for (int index = 0; index < colorModeCombo->count(); ++index) {
+        overflowColorMode->addItem(colorModeCombo->itemText(index));
+    }
     overflowColorMode->setCurrentIndex(colorModeCombo->currentIndex());
     overflowReflectivityScaleCombo = new QComboBox(displayGroup->moreMenu());
     overflowReflectivityScaleCombo->addItems(reflectivityScaleNames());

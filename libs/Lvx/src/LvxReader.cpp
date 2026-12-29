@@ -101,8 +101,9 @@ int detectFrameHeaderSize(QFile& file,
 
 namespace Lvx {
 
-LvxReader::LvxReader(bool frameCacheEnabled, const std::atomic_bool* cancellationRequested)
+LvxReader::LvxReader(bool frameCacheEnabled, const std::atomic_bool* cancellationRequested, bool applyDeviceExtrinsics)
     : frameCacheEnabled_(frameCacheEnabled)
+    , applyDeviceExtrinsics_(applyDeviceExtrinsics)
     , cancellationRequested_(cancellationRequested)
 {
 }
@@ -351,7 +352,7 @@ bool LvxReader::readFrame(int frameIndex,
 
         const auto extrinsicIt = extrinsics_.constFind(deviceKey);
         const Playback::Extrinsic* extrinsic =
-            (extrinsicIt == extrinsics_.constEnd() || legacyFloatPoints_) ? nullptr : &extrinsicIt.value();
+            (!applyDeviceExtrinsics_ || extrinsicIt == extrinsics_.constEnd() || legacyFloatPoints_) ? nullptr : &extrinsicIt.value();
         LvxPointParser::appendPackagePoints(packageHeader,
                                             payload,
                                             legacyFloatPoints_,

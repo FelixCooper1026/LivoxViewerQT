@@ -13,7 +13,8 @@ namespace Lvx {
 class LvxReader final : public Playback::Source {
 public:
     explicit LvxReader(bool frameCacheEnabled = true,
-                       const std::atomic_bool* cancellationRequested = nullptr);
+                       const std::atomic_bool* cancellationRequested = nullptr,
+                        bool applyDeviceExtrinsics = true);
     ~LvxReader() override;
 
     bool load(const QString& filePath) override;
@@ -44,6 +45,7 @@ private:
     int frameHeaderSize_ = 0;
     bool legacyFloatPoints_ = false;
     bool frameCacheEnabled_ = true;
+    bool applyDeviceExtrinsics_ = true;
     const std::atomic_bool* cancellationRequested_ = nullptr;
 };
 

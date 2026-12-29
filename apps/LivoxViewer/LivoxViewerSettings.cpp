@@ -869,6 +869,9 @@ LivoxViewerWindow::LivoxViewerWindow(QWidget *parent)
 
 LivoxViewerWindow::~LivoxViewerWindow()
 {
+    // Both independent windows reference state owned by the main window.
+    delete filterState.dialog.data();
+    delete imuState.visualizationDialog.data();
     slamWorkerCancel.store(true);
     slamWorkerPaused.store(false);
     if (slamWorker.joinable()) {
@@ -1097,6 +1100,8 @@ void LivoxViewerWindow::loadViewPreferences()
     distanceLegendMax = settings.value("legend/distanceMax", distanceLegendMax).toFloat();
     elevationLegendMin = settings.value("legend/elevationMin", elevationLegendMin).toFloat();
     elevationLegendMax = settings.value("legend/elevationMax", elevationLegendMax).toFloat();
+    tagLegendMin = std::clamp(settings.value("color/tagMin", tagLegendMin).toInt(), 0, 254);
+    tagLegendMax = std::clamp(settings.value("color/tagMax", tagLegendMax).toInt(), tagLegendMin + 1, 255);
     reflectivityColorScale = settings.value("color/reflectivityScale", reflectivityColorScale).toInt();
     if (reflectivityColorScale < 0 || reflectivityColorScale > PointCloudColorizer::ReflectivityGISTEarth) {
         reflectivityColorScale = 0;
@@ -1222,6 +1227,8 @@ void LivoxViewerWindow::saveViewPreferences()
     settings.setValue("legend/distanceMax", distanceLegendMax);
     settings.setValue("legend/elevationMin", elevationLegendMin);
     settings.setValue("legend/elevationMax", elevationLegendMax);
+    settings.setValue("color/tagMin", tagLegendMin);
+    settings.setValue("color/tagMax", tagLegendMax);
     settings.setValue("color/reflectivityScale", reflectivityColorScale);
     settings.setValue("color/solidColor", solidColor);
     settings.setValue("background/preset", pointCloudBackgroundPreset);
@@ -1459,6 +1466,21 @@ void LivoxViewerWindow::showPreferencesDialog()
     QDoubleSpinBox* distanceMaxSpin = createLegendSpin(distanceLegendMin + 0.01, 100000.0, distanceLegendMax);
     QDoubleSpinBox* elevationMinSpin = createLegendSpin(-100000.0, elevationLegendMax - 0.01, elevationLegendMin);
     QDoubleSpinBox* elevationMaxSpin = createLegendSpin(elevationLegendMin + 0.01, 100000.0, elevationLegendMax);
+
+    QSpinBox* tagMinSpin = new QSpinBox(&dlg);
+    QSpinBox* tagMaxSpin = new QSpinBox(&dlg);
+    tagMinSpin->setRange(0, tagLegendMax - 1);
+    tagMaxSpin->setRange(tagLegendMin + 1, 255);
+    tagMinSpin->setValue(tagLegendMin);
+    tagMaxSpin->setValue(tagLegendMax);
+    for (QSpinBox* spin : {tagMinSpin, tagMaxSpin}) {
+        spin->setFixedWidth(kPreferenceSpinBoxWidth);
+        usePreferenceControlColumn(spin);
+    }
+    connect(tagMinSpin, QOverload<int>::of(&QSpinBox::valueChanged), &dlg,
+            [tagMaxSpin](int value) { tagMaxSpin->setMinimum(value + 1); });
+    connect(tagMaxSpin, QOverload<int>::of(&QSpinBox::valueChanged), &dlg,
+            [tagMinSpin](int value) { tagMinSpin->setMaximum(value - 1); });
 
     QWidget* reflectivityScaleRow = new QWidget(&dlg);
     usePreferenceControlColumn(reflectivityScaleRow, 300);
@@ -2587,6 +2609,11 @@ void LivoxViewerWindow::showPreferencesDialog()
                      "设置反射率着色模式使用的颜色映射。",
                      reflectivityScaleRow);
     colorPageLayout->addWidget(reflectivityColorSection);
+    addPreferenceSectionTitle(colorPageLayout, "Tag 图例");
+    QFrame* tagColorSection = createPreferenceSection(colorTab);
+    addPreferenceRow(tagColorSection, "下限", "小于下限的 Tag 使用色标起点颜色。", tagMinSpin);
+    addPreferenceRow(tagColorSection, "上限", "大于上限的 Tag 使用色标终点颜色。", tagMaxSpin);
+    colorPageLayout->addWidget(tagColorSection);
     addPreferenceSectionTitle(colorPageLayout, "纯色模式");
     QFrame* colorSection = createPreferenceSection(colorTab);
     addPreferenceRow(colorSection, "点云颜色", "设置纯色着色模式下所有点的显示颜色。", solidColorRow);
@@ -3278,6 +3305,8 @@ void LivoxViewerWindow::showPreferencesDialog()
     const float previousElevationLegendMin = elevationLegendMin;
     const float previousElevationLegendMax = elevationLegendMax;
     const int previousReflectivityColorScale = reflectivityColorScale;
+    const int previousTagLegendMin = tagLegendMin;
+    const int previousTagLegendMax = tagLegendMax;
     const QColor previousSolidColor = solidColor;
     const QVector<QColor> previousLineColors = lineColors;
     const int previousPointCloudBackgroundPreset = pointCloudBackgroundPreset;
@@ -3293,6 +3322,8 @@ void LivoxViewerWindow::showPreferencesDialog()
     elevationLegendMin = float(elevationMinSpin->value());
     elevationLegendMax = float(elevationMaxSpin->value());
     reflectivityColorScale = selectedReflectivityColorScale;
+    tagLegendMin = tagMinSpin->value();
+    tagLegendMax = tagMaxSpin->value();
     solidColor = selectedSolidColor;
     lineColors = selectedLineColors;
     pointCloudBackgroundPreset = selectedBackgroundPreset;
@@ -3477,6 +3508,8 @@ void LivoxViewerWindow::showPreferencesDialog()
         elevationLegendMin != previousElevationLegendMin ||
         elevationLegendMax != previousElevationLegendMax ||
         reflectivityColorScale != previousReflectivityColorScale ||
+        tagLegendMin != previousTagLegendMin ||
+        tagLegendMax != previousTagLegendMax ||
         solidColor != previousSolidColor ||
         lineColors != previousLineColors;
     const bool backgroundChanged = pointCloudBackgroundPreset != previousPointCloudBackgroundPreset;

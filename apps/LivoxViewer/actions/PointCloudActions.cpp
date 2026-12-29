@@ -124,6 +124,10 @@ void LivoxViewerWindow::updatePointCloudLegend()
         for (PointCloudView* view : views) {
             view->setLegend(ColorByReflectivity, 0.0f, 255.0f, true, {}, {}, reflectivityColors);
         }
+    } else if (mode == ColorByTag) {
+        for (PointCloudView* view : views) {
+            view->setLegend(ColorByTag, tagLegendMin, tagLegendMax, true, {}, {}, pointCloudLegendGradient(mode));
+        }
     } else if (mode == ColorByDistance) {
         for (PointCloudView* view : views) {
             view->setLegend(ColorByDistance, distanceLegendMin, distanceLegendMax, true);
@@ -155,19 +159,28 @@ void LivoxViewerWindow::updatePointCloudLegend()
     }
 }
 
+QVector<QColor> LivoxViewerWindow::pointCloudLegendGradient(int mode) const
+{
+    if (mode == ColorByReflectivity) {
+        return PointCloudColorizer::reflectivityColorScaleStops(reflectivityColorScale);
+    }
+    if (mode == ColorByElevation) {
+        return PointCloudColorizer::elevationColorScaleStops();
+    }
+    if (mode == ColorByTag) {
+        return PointCloudColorizer::tagColorScaleStops();
+    }
+    return {};
+}
+
 void LivoxViewerWindow::recolorPointCloudViews()
 {
     const auto colorConfig = pointCloudColorConfig();
-    const QVector<QColor> reflectivityColors =
-        PointCloudColorizer::reflectivityColorScaleStops(reflectivityColorScale);
-    const QVector<QColor> elevationColors = PointCloudColorizer::elevationColorScaleStops();
+    const QVector<QColor> gradientColors = pointCloudLegendGradient(colorConfig.mode);
 
-    forEachPointCloudView([&colorConfig, &reflectivityColors, &elevationColors](PointCloudView* view) {
-        view->recolorCurrentPointCloud([view, &colorConfig, &reflectivityColors, &elevationColors](QVector<PointCloudPoint>& points) {
+    forEachPointCloudView([&colorConfig, &gradientColors](PointCloudView* view) {
+        view->recolorCurrentPointCloud([view, &colorConfig, &gradientColors](QVector<PointCloudPoint>& points) {
             const PointCloudPipelineLegend legend = PointCloudColorizer::apply(points, colorConfig);
-            const QVector<QColor> gradientColors = colorConfig.mode == ColorByReflectivity
-                ? reflectivityColors
-                : (colorConfig.mode == ColorByElevation ? elevationColors : QVector<QColor>());
             view->setLegend(legend.mode,
                             legend.minValue,
                             legend.maxValue,
