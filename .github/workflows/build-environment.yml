@@ -49,7 +49,7 @@ jobs:
           host: windows
           target: desktop
           arch: win64_msvc2022_64
-          modules: 'qtcharts qtserialport'
+          modules: 'qtserialport'
       - name: Build Release dependencies
         shell: pwsh
         run: ./scripts/setup_third_party.ps1 -ThirdPartyRoot C:\livox-build-env\third-party -Configurations Release

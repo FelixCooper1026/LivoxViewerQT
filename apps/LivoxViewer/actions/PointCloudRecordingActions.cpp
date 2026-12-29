@@ -328,7 +328,6 @@ bool LivoxViewerWindow::startPointCloudCapture(PointCloudCaptureFormat format,
         captureState.pointCloudNextSaveTimestamp = 0;
         QMutexLocker locker(&frameMutex);
         pendingFrames.clear();
-        lastSeenTimestamp.clear();
     }
     captureState.timer->start(1000);
     statusLabelBar->setText(QStringLiteral("正在采集点云数据..."));

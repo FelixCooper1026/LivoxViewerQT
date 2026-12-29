@@ -60,10 +60,6 @@
 #include <QSerialPort>
 #include <QSerialPortInfo>
 #include <QDialog>
-#include <QtCharts/QChartView>
-#include <QtCharts/QChart>
-#include <QtCharts/QLineSeries>
-#include <QtCharts/QValueAxis>
 #include <QUdpSocket>
 #include <QHostAddress>
 #include <QAtomicInteger>
@@ -95,8 +91,6 @@
 #include "widgets/VisualizationWorkspace.h"
 
 QT_BEGIN_NAMESPACE
-class QChartView;
-class QChart;
 class QCloseEvent;
 class QDragEnterEvent;
 class QDropEvent;
@@ -133,7 +127,7 @@ public:
 
     QVector<LidarDeviceInfo> connectedLidarDevicesSnapshot();
     QVector<ImuVisualizationDeviceDescriptor> imuVisualizationDevicesSnapshot();
-    ImuVisualizationSamplesSnapshot imuVisualizationSamplesSnapshot(uint32_t handle, double visibleWindowSec);
+    ImuVisualizationSamplesSnapshot imuVisualizationSamplesSnapshot(uint32_t handle, uint64_t previousRevision);
 
     struct PlaybackUiSnapshot {
         bool available = false;
@@ -313,15 +307,12 @@ private:
     void handleSlamModeControlChanged(int index);
     void handleSlamReplayModeChanged(int index);
     void setLvx2PlaybackPlaying(bool playing);
-    void finishPlaybackSourceLoad(int tabId, const std::shared_ptr<Playback::Source>& source);
+    void finishPlaybackSourceLoad(int tabId, const std::shared_ptr<Playback::Source>& source,
+                                  const PlaybackImuTracks& imuTracks = {});
     int playbackRawEndIndexForFrame(int playbackFrameIndex, Lvx2PlaybackMode mode, uint64_t intervalMs) const;
     int playbackFrameIndexForRawEndIndex(int rawEndIndex, Lvx2PlaybackMode mode, uint64_t intervalMs) const;
     QString lvx2DeviceTypeToModel(uint8_t deviceType) const;
     void rebuildLvx2DeviceTab();
-    void appendPlaybackImuSamples(const QVector<Playback::ImuSample>& samples, bool resetSamples);
-    void appendPlaybackImuSamples(PlaybackControllerState& state, const QVector<Playback::ImuSample>& samples, bool resetSamples);
-    void clearPlaybackImuSamples();
-    void clearPlaybackImuSamples(PlaybackControllerState& state);
     int lvx2PlaybackIntervalMs() const;
     using Lvx2ConvertMode = Lvx2Convert::Mode;
     using Lvx2ConvertFormat = Lvx2Convert::Format;
@@ -446,6 +437,20 @@ private:
     bool tryGetCurrentDevice(LidarDeviceInfo& out);
     void setCurrentDeviceHandle(uint32_t handle);
     void clearCurrentDevice();
+    void clearRealtimeDeviceData(uint32_t handle);
+
+    struct RealtimeStreamTime {
+        enum class Step { Append, Ignore, Reset };
+        Step advance(uint64_t timestampNs, uint8_t timeType);
+
+        uint64_t lastTimestampNs = 0;
+        std::optional<uint8_t> lastTimeType;
+    };
+    struct RealtimeDeviceTimes {
+        RealtimeStreamTime pointCloud;
+        RealtimeStreamTime imu;
+    };
+    QMap<uint32_t, RealtimeDeviceTimes> realtimeDeviceTimes;
 
     // 点云组帧相关
     struct PendingPointCloudFrame {
@@ -453,13 +458,11 @@ private:
         PointCloudFrame frame;
     };
     QMap<uint32_t, QQueue<PendingPointCloudFrame>> pendingFrames;
-    QMap<uint32_t, uint64_t> lastFrameTimestamp;
-    QMap<uint32_t, uint64_t> lastSeenTimestamp; // 最新到达的每设备时间戳（用于滑动窗口）
     QMutex frameMutex;
     uint64_t frameIntervalMs = 100; // 100ms帧间隔
     quint64 nextPendingPointCloudSequence = 1;
     quint64 realtimeProjectionSequence = 0;
-    bool realtimeProjectionNeedsReset = false;
+    bool realtimePointCloudNeedsReset = false;
     quint64 realtimeLastPresentedSequence = 0;
     QQueue<uint64_t> realtimePointCloudSegmentTimestamps;
     uint32_t realtimePointCloudSourceHandle = 0;

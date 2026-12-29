@@ -13,7 +13,7 @@ export CMAKE_PREFIX_PATH="$QT_DIR"
 export PATH="$QT_DIR/bin:$PATH"
 export LD_LIBRARY_PATH="$QT_DIR/lib:${LD_LIBRARY_PATH:-}"
 
-for module in qtbase qtsvg qtserialport qtcharts; do
+for module in qtbase qtsvg qtserialport; do
     archive="$module-everywhere-src-$QT_VERSION.tar.xz"
     source_dir="$SOURCE_ROOT/${archive%.tar.xz}"
     build_dir="$BUILD_ROOT/$module"

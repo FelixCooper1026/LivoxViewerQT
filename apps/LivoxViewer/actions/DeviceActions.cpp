@@ -61,12 +61,6 @@ void LivoxViewerWindow::createDeviceActions()
                      QMutexLocker locker(&lidarDeviceMutex);
                      lidarDevices.clear();
                  }
-                 {
-                     QMutexLocker locker(&frameMutex);
-                     pendingFrames.clear();
-                     lastSeenTimestamp.clear();
-                     lastFrameTimestamp.clear();
-                 }
                  clearCurrentDevice();
                  updateLidarDeviceList();
                  statusLabelBar->setText("等待设备重启上线...");

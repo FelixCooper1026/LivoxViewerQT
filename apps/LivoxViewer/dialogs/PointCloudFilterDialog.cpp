@@ -437,7 +437,7 @@ void LivoxViewerWindow::showPointCloudFilterDialog()
         filterState.dialog = dialog;
         filterState.timing = dialog->timing;
         auto refreshClouds = [this] {
-            realtimeProjectionNeedsReset = true;
+            realtimePointCloudNeedsReset = true;
             for (auto& session : playbackStatesByTab) session.resetSlidingWindow();
             if (playbackState.active && playbackState.frame >= 0) {
                 playbackState.resetSlidingWindow();

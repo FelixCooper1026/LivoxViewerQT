@@ -271,12 +271,6 @@ void LivoxViewerWindow::updateLidarDeviceList()
     }
     if (devices.isEmpty()) {
         clearCurrentDevice();
-        {
-            QMutexLocker locker(&frameMutex);
-            pendingFrames.clear();
-            lastSeenTimestamp.clear();
-            lastFrameTimestamp.clear();
-        }
         if (realtimePointCloudView) {
             realtimePointCloudView->clearPointCloud();
             realtimeLastPresentedSequence = 0;
@@ -375,17 +369,6 @@ void LivoxViewerWindow::setActiveRealtimeDevice(uint32_t handle)
     setCurrentDeviceHandle(handle);
     if (statusLabel) {
         statusLabel->setText(device.is_connected ? QStringLiteral("状态: 已连接") : QStringLiteral("状态: 未连接"));
-    }
-    {
-        QMutexLocker locker(&frameMutex);
-        pendingFrames.clear();
-        lastSeenTimestamp.clear();
-        lastFrameTimestamp.clear();
-    }
-    if (realtimePointCloudView) {
-        realtimePointCloudView->clearPointCloud();
-        realtimeLastPresentedSequence = 0;
-        realtimePointCloudSegmentTimestamps.clear();
     }
     updateLidarDeviceList();
 }

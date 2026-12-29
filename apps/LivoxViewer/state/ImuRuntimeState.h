@@ -1,7 +1,7 @@
 #ifndef LIVOXVIEWER_IMURUNTIMESTATE_H
 #define LIVOXVIEWER_IMURUNTIMESTATE_H
 
-#include "imu/ImuAttitudeEstimator.h"
+#include "imu/ImuVisualizationData.h"
 
 #include <QMap>
 #include <QMutex>
@@ -33,36 +33,6 @@ struct ImuSampleState
     float ay = 0;
     float az = 0;
     bool have = false;
-};
-
-struct ImuVisualizationSample
-{
-    double timestampSec = 0.0;
-    double gx = 0.0;
-    double gy = 0.0;
-    double gz = 0.0;
-    double ax = 0.0;
-    double ay = 0.0;
-    double az = 0.0;
-    double rollDeg = 0.0;
-    double pitchDeg = 0.0;
-    double yawDeg = 0.0;
-    QQuaternion orientation;
-};
-
-struct ImuVisualizationDeviceState
-{
-    double timeOriginSec = -1.0;
-    uint64_t revision = 0;
-    ImuAttitudeEstimator estimator;
-    QVector<ImuVisualizationSample> samples;
-};
-
-struct ImuVisualizationSamplesSnapshot
-{
-    QVector<ImuVisualizationSample> samples;
-    uint64_t revision = 0;
-    bool hasDevice = false;
 };
 
 enum class ImuVisualizationSource {
@@ -117,9 +87,7 @@ struct ImuRuntimeState
     QMutex sampleMutex;
     ImuSampleState latestSample;
     QPointer<ImuVisualizationDialog> visualizationDialog;
-    QMutex visualizationMutex;
-    QMap<uint32_t, ImuVisualizationDeviceState> visualizationDevices;
-    uint64_t visualizationRevision = 0;
+    LiveImuHistory history;
 
     QComboBox* serialPortCombo = nullptr;
     QCheckBox* serialEnableCheck = nullptr;

@@ -61,7 +61,7 @@ message(STATUS "Build type: ${CMAKE_BUILD_TYPE}")
 
 # 查找Qt6，如果失败则尝试Qt5
 find_package(Qt6 6.2 QUIET COMPONENTS 
-    Core Widgets OpenGL OpenGLWidgets SerialPort Charts Network Svg Concurrent Sql
+    Core Widgets OpenGL OpenGLWidgets SerialPort Network Svg Concurrent Sql
 )
 
 if(Qt6_FOUND)
@@ -71,7 +71,7 @@ if(Qt6_FOUND)
 else()
     # 尝试Qt5作为备选
     find_package(Qt5 5.15 QUIET COMPONENTS 
-        Core Widgets OpenGL SerialPort Charts Network Svg Concurrent Sql
+        Core Widgets OpenGL SerialPort Network Svg Concurrent Sql
     )
     
     if(Qt5_FOUND)
@@ -355,6 +355,8 @@ set(SOURCES
     apps/LivoxViewer/dialogs/ImuVisualizationDialog.cpp
     apps/LivoxViewer/widgets/ImuOrientationView.cpp
     apps/LivoxViewer/widgets/VisualizationWorkspace.cpp
+    apps/LivoxViewer/imu/ImuVisualizationData.cpp
+    apps/LivoxViewer/widgets/ImuPlot.cpp
     apps/LivoxViewer/imu/ImuAttitudeEstimator.cpp
     apps/LivoxViewer/utils/DeviceModelResource.cpp
     apps/LivoxViewer/actions/PlaybackControllerActions.cpp
@@ -435,6 +437,8 @@ set(SOURCES
      apps/LivoxViewer/slam/SlamUiBridge.h
      apps/LivoxViewer/dialogs/DialogWindowUtils.h
      apps/LivoxViewer/dialogs/ImuVisualizationDialog.h
+    apps/LivoxViewer/imu/ImuVisualizationData.h
+    apps/LivoxViewer/widgets/ImuPlot.h
     apps/LivoxViewer/imu/ImuAttitudeEstimator.h
     apps/LivoxViewer/utils/DeviceModelResource.h
     apps/LivoxViewer/dialogs/PacketCaptureDialog.h
@@ -631,6 +635,7 @@ target_compile_definitions(LivoxViewerQT PRIVATE
 # =============================================================================
 
 target_include_directories(LivoxViewerQT PRIVATE
+    ${BOOST_ROOT}
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/apps/LivoxViewer
     ${CMAKE_CURRENT_SOURCE_DIR}/libs/LivoxCore/include
@@ -714,7 +719,6 @@ if(QT_VERSION_MAJOR EQUAL 6)
         Qt6::OpenGL
         Qt6::OpenGLWidgets
         Qt6::SerialPort
-        Qt6::Charts
         Qt6::Network
         Qt6::Svg
         Qt6::Concurrent
@@ -726,7 +730,6 @@ else()
         Qt5::Widgets
         Qt5::OpenGL
         Qt5::SerialPort
-        Qt5::Charts
         Qt5::Network
         Qt5::Svg
         Qt5::Concurrent

@@ -17,11 +17,18 @@ void LivoxViewerWindow::decodePointCloudPacket(uint32_t handle, uint8_t dev_type
         return;
     }
 
-    {
-        QMutexLocker locker(&frameMutex);
-        pendingFrames[handle].enqueue(PendingPointCloudFrame{nextPendingPointCloudSequence++, std::move(frame)});
-        lastSeenTimestamp[handle] = pendingFrames[handle].back().frame.timestamp;
+    const auto step = realtimeDeviceTimes[handle].pointCloud.advance(frame.timestamp, packet->time_type);
+    if (step == RealtimeStreamTime::Step::Ignore) {
+        return;
     }
+    QMutexLocker locker(&frameMutex);
+    auto& frames = pendingFrames[handle];
+    if (step == RealtimeStreamTime::Step::Reset) {
+        frames.clear();
+        realtimePointCloudNeedsReset = true;
+        captureState.pointCloudNextSaveTimestamp = 0;
+    }
+    frames.enqueue(PendingPointCloudFrame{nextPendingPointCloudSequence++, std::move(frame)});
 }
 
 void LivoxViewerWindow::resetRealtimePointCloudWindow()
@@ -37,7 +44,7 @@ void LivoxViewerWindow::invalidateRealtimePointCloudProjection()
 {
     // The queue also feeds recording. Skip earlier packets for display only.
     realtimeProjectionSequence = nextPendingPointCloudSequence - 1;
-    realtimeProjectionNeedsReset = true;
+    realtimePointCloudNeedsReset = true;
 }
 
 PointCloudColorizer::Config LivoxViewerWindow::pointCloudColorConfig() const
@@ -111,9 +118,9 @@ void LivoxViewerWindow::onRenderTick()
     }
 
     const bool measurementViewActive = realtimePointCloudView && realtimePointCloudView->isMeasurementModeEnabled();
-    if (realtimeProjectionNeedsReset && pointCloudVisualizationEnabled && !measurementViewActive) {
+    if (realtimePointCloudNeedsReset && pointCloudVisualizationEnabled && !measurementViewActive) {
         resetRealtimePointCloudWindow();
-        realtimeProjectionNeedsReset = false;
+        realtimePointCloudNeedsReset = false;
     }
     if (measurementViewActive && !pointCloudFileCaptureActive) {
         {
@@ -139,11 +146,9 @@ void LivoxViewerWindow::onRenderTick()
     uint64_t now_ns = 0;
     {
         QMutexLocker locker(&frameMutex);
-        if (hasTarget && lastSeenTimestamp.contains(targetHandle)) {
-            now_ns = lastSeenTimestamp[targetHandle];
-        } else if (!hasTarget) {
-            for (auto it = lastSeenTimestamp.begin(); it != lastSeenTimestamp.end(); ++it) {
-                if (it.value() > now_ns) now_ns = it.value();
+        for (auto it = pendingFrames.cbegin(); it != pendingFrames.cend(); ++it) {
+            if ((!hasTarget || it.key() == targetHandle) && !it.value().isEmpty()) {
+                now_ns = std::max(now_ns, it.value().back().frame.timestamp);
             }
         }
     }

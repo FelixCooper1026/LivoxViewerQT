@@ -10,14 +10,10 @@
 #include <QSet>
 #include <QTextStream>
 
-#include <algorithm>
 #include <chrono>
-#include <iterator>
 #include <thread>
 
 namespace {
-
-constexpr double kImuChartRetentionSec = 60.0;
 
 void setImuValueLabels(ImuRuntimeState& imuState, const double values[3][2])
 {
@@ -93,35 +89,16 @@ void LivoxViewerWindow::onActionShowImuCharts()
     DialogWindowUtils::showAndActivate(imuState.visualizationDialog);
 }
 
-ImuVisualizationSamplesSnapshot LivoxViewerWindow::imuVisualizationSamplesSnapshot(uint32_t handle, double visibleWindowSec)
+ImuVisualizationSamplesSnapshot LivoxViewerWindow::imuVisualizationSamplesSnapshot(
+    uint32_t handle, uint64_t previousRevision)
 {
-    QMutexLocker lk(&imuState.visualizationMutex);
-    auto it = imuState.visualizationDevices.constFind(handle);
-    if (it == imuState.visualizationDevices.constEnd()) {
-        return {};
+    if (const auto* playback = imuPlaybackState()) {
+        const auto track = playback->imuTracks.constFind(handle);
+        if (track != playback->imuTracks.cend()) {
+            return track->snapshot(playback->imuClock.timeNs(), previousRevision);
+        }
     }
-
-    ImuVisualizationSamplesSnapshot snapshot;
-    snapshot.revision = it.value().revision;
-    snapshot.hasDevice = true;
-    const QVector<ImuVisualizationSample>& samples = it.value().samples;
-    if (samples.isEmpty()) {
-        return snapshot;
-    }
-
-    const double startSec = std::max(0.0, samples.last().timestampSec - visibleWindowSec);
-    const auto begin = std::lower_bound(
-        samples.constBegin(),
-        samples.constEnd(),
-        startSec,
-        [](const ImuVisualizationSample& sample, double timestampSec) {
-            return sample.timestampSec < timestampSec;
-        });
-    snapshot.samples.reserve(int(std::distance(begin, samples.constEnd())));
-    for (auto sample = begin; sample != samples.constEnd(); ++sample) {
-        snapshot.samples.append(*sample);
-    }
-    return snapshot;
+    return imuState.history.snapshot(handle, previousRevision);
 }
 
 QVector<ImuVisualizationDeviceDescriptor> LivoxViewerWindow::imuVisualizationDevicesSnapshot()
@@ -194,74 +171,6 @@ QVector<ImuVisualizationDeviceDescriptor> LivoxViewerWindow::imuVisualizationDev
     }
 
     return descriptors;
-}
-
-void LivoxViewerWindow::clearPlaybackImuSamples()
-{
-    clearPlaybackImuSamples(playbackState);
-}
-
-void LivoxViewerWindow::clearPlaybackImuSamples(PlaybackControllerState& state)
-{
-    QMutexLocker lk(&imuState.visualizationMutex);
-    for (uint32_t handle : state.imuHandleByLidarId) {
-        imuState.visualizationDevices.remove(handle);
-    }
-}
-
-void LivoxViewerWindow::appendPlaybackImuSamples(const QVector<Playback::ImuSample>& samples, bool resetSamples)
-{
-    appendPlaybackImuSamples(playbackState, samples, resetSamples);
-}
-
-void LivoxViewerWindow::appendPlaybackImuSamples(PlaybackControllerState& state,
-                                                 const QVector<Playback::ImuSample>& samples,
-                                                 bool resetSamples)
-{
-    if (resetSamples) {
-        clearPlaybackImuSamples(state);
-    }
-
-    QMutexLocker lk(&imuState.visualizationMutex);
-    QMap<uint32_t, double> latestRelativeSecByHandle;
-    QSet<uint32_t> changedHandles;
-    for (const Playback::ImuSample& sample : samples) {
-        const uint32_t handle = playbackImuHandleForLidarId(state, sample.lidarId);
-        ImuVisualizationDeviceState& deviceState = imuState.visualizationDevices[handle];
-        const double timestampSec = static_cast<double>(sample.timestampNs) * 1.0e-9;
-        if (deviceState.timeOriginSec < 0.0) {
-            deviceState.timeOriginSec = timestampSec;
-        }
-        const double relativeSec = timestampSec - deviceState.timeOriginSec;
-        const ImuAttitudeEstimator::Result attitude = deviceState.estimator.update(
-            timestampSec,
-            sample.gyroX, sample.gyroY, sample.gyroZ,
-            sample.accX, sample.accY, sample.accZ);
-        deviceState.samples.append(ImuVisualizationSample{
-            relativeSec,
-            sample.gyroX, sample.gyroY, sample.gyroZ,
-            sample.accX, sample.accY, sample.accZ,
-            attitude.rollDeg, attitude.pitchDeg, attitude.yawDeg,
-            attitude.orientation
-        });
-        latestRelativeSecByHandle.insert(handle, relativeSec);
-        changedHandles.insert(handle);
-    }
-
-    for (auto it = latestRelativeSecByHandle.constBegin(); it != latestRelativeSecByHandle.constEnd(); ++it) {
-        ImuVisualizationDeviceState& deviceState = imuState.visualizationDevices[it.key()];
-        int removeCount = 0;
-        while (removeCount < deviceState.samples.size() &&
-               it.value() - deviceState.samples[removeCount].timestampSec > kImuChartRetentionSec) {
-            ++removeCount;
-        }
-        if (removeCount > 0) {
-            deviceState.samples.remove(0, removeCount);
-        }
-    }
-    for (uint32_t handle : changedHandles) {
-        imuState.visualizationDevices[handle].revision = ++imuState.visualizationRevision;
-    }
 }
 
 void LivoxViewerWindow::onActionCaptureImuTriggered()

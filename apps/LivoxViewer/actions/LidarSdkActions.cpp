@@ -119,6 +119,22 @@ bool LivoxViewerWindow::tryGetCurrentDevice(LidarDeviceInfo& out)
 void LivoxViewerWindow::setCurrentDeviceHandle(uint32_t handle)
 {
     const bool changed = !hasCurrentLidarHandle || currentLidarHandle != handle;
+    if (changed && hasCurrentLidarHandle) {
+        {
+            QMutexLocker locker(&frameMutex);
+            pendingFrames.clear();
+        }
+        if (realtimePointCloudView) {
+            realtimePointCloudView->clearPointCloud();
+            realtimeLastPresentedSequence = 0;
+            realtimePointCloudSegmentTimestamps.clear();
+        }
+    }
+    if (changed) {
+        captureState.pointCloudNextSaveTimestamp = 0;
+        QMutexLocker locker(&imuState.sampleMutex);
+        imuState.latestSample = {};
+    }
     currentLidarHandle = handle;
     hasCurrentLidarHandle = true;
     if (changed) resetParameterDeviceControls();
@@ -128,6 +144,9 @@ void LivoxViewerWindow::setCurrentDeviceHandle(uint32_t handle)
 
 void LivoxViewerWindow::clearCurrentDevice()
 {
+    for (uint32_t handle : realtimeDeviceTimes.keys()) {
+        clearRealtimeDeviceData(handle);
+    }
     currentLidarHandle = 0;
     hasCurrentLidarHandle = false;
     resetParameterDeviceControls();
@@ -791,12 +810,6 @@ void LivoxViewerWindow::shutdownLivoxSdk()
     {
         QMutexLocker locker(&lidarDeviceMutex);
         lidarDevices.clear();
-    }
-    {
-        QMutexLocker locker(&frameMutex);
-        pendingFrames.clear();
-        lastSeenTimestamp.clear();
-        lastFrameTimestamp.clear();
     }
     clearCurrentDevice();
     updateLidarDeviceList();

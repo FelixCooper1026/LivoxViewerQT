@@ -13,6 +13,7 @@ public:
     QString errorMessage() const override;
     QString warningMessage() const;
     int frameCount() const override;
+    uint64_t frameTimestampNs(int frameIndex) const override { return frames_.at(frameIndex).timestamp; }
     QVector<Playback::DeviceInfo> devices() const override;
     bool readFrame(int frameIndex,
                    const QMap<uint32_t, bool>& deviceVisibility,

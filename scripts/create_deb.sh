@@ -224,7 +224,6 @@ for lib in \
     libQt6OpenGL.so.6 \
     libQt6OpenGLWidgets.so.6 \
     libQt6SerialPort.so.6 \
-    libQt6Charts.so.6 \
     libQt6Network.so.6 \
     libQt6Svg.so.6 \
     libQt6DBus.so.6 \

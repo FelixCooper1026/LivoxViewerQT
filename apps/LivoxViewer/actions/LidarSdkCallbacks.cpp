@@ -16,7 +16,6 @@
 #include <cstring>
 
 namespace {
-constexpr double kImuChartRetentionSec = 60.0;
 constexpr double kDegreesToRadians = 3.14159265358979323846 / 180.0;
 
 QByteArray sphericalToCartesian(const uint8_t* data, uint16_t pointCount)
@@ -88,6 +87,40 @@ QString hmsDisplayColor(int severity)
 }
 }
 
+LivoxViewerWindow::RealtimeStreamTime::Step
+LivoxViewerWindow::RealtimeStreamTime::advance(uint64_t timestampNs, uint8_t timeType)
+{
+    // 窗口按时间顺序淘汰数据。一个显示分段内的迟到包不应清空整个窗口。
+    constexpr uint64_t reorderToleranceNs = 50'000'000;
+    constexpr uint64_t maxGapNs = 1'000'000'000;
+    if (lastTimeType == timeType && timestampNs <= lastTimestampNs &&
+        lastTimestampNs - timestampNs <= reorderToleranceNs) {
+        return Step::Ignore;
+    }
+    const bool reset = lastTimeType && (*lastTimeType != timeType ||
+                                       timestampNs < lastTimestampNs ||
+                                       timestampNs - lastTimestampNs > maxGapNs);
+    lastTimeType = timeType;
+    lastTimestampNs = timestampNs;
+    return reset ? Step::Reset : Step::Append;
+}
+
+void LivoxViewerWindow::clearRealtimeDeviceData(uint32_t handle)
+{
+    realtimeDeviceTimes.remove(handle);
+    {
+        QMutexLocker locker(&frameMutex);
+        pendingFrames.remove(handle);
+    }
+    imuState.history.remove(handle);
+    if (!hasCurrentLidarHandle || currentLidarHandle == handle) {
+        realtimePointCloudNeedsReset = true;
+        captureState.pointCloudNextSaveTimestamp = 0;
+        QMutexLocker locker(&imuState.sampleMutex);
+        imuState.latestSample = {};
+    }
+}
+
 void LivoxViewerWindow::activateConnectedDevice(const LidarDeviceInfo& device)
 {
     if (statusLabel) {
@@ -133,16 +166,6 @@ void LivoxViewerWindow::registerPointCloudDeviceIfNeeded(uint32_t handle, uint8_
             }
             if (discoveryCandidateCount != 1) {
                 return;
-            }
-
-            QList<uint32_t> handlesToRemove;
-            for (auto it = lidarDevices.begin(); it != lidarDevices.end(); ++it) {
-                if (it.value().sn == discoveryDevice.serialNumber) {
-                    handlesToRemove.append(it.key());
-                }
-            }
-            for (uint32_t oldHandle : handlesToRemove) {
-                lidarDevices.remove(oldHandle);
             }
 
             const uint8_t type = dev_type != 0 ? dev_type : discoveryDevice.deviceType;
@@ -194,19 +217,20 @@ void LivoxViewerWindow::onLidarDeviceInfoChange(uint32_t handle, const LivoxLida
         device.product_info = lidarTypeName(info->dev_type);
 
         QMetaObject::invokeMethod(window, [window, device]() {
-            if (window->shutting_down) {
+            if (window->shutting_down || !window->sdk_started) {
                 return;
             }
 
-            // 去重逻辑：同 SN 只保留一条（最新一次上报的句柄）
+            // 同一设备换了句柄，或原句柄被另一台设备复用时，清理旧数据。
             bool wasKnown = false;
+            QList<uint32_t> handlesToRemove;
             {
                 QMutexLocker locker(&window->lidarDeviceMutex);
-                wasKnown = window->lidarDevices.contains(device.handle);
-                QList<uint32_t> handlesToRemove;
-                for (auto it = window->lidarDevices.begin(); it != window->lidarDevices.end(); ++it) {
-                    if (it.value().sn == device.sn && it.key() != device.handle) {
-                        wasKnown = true;
+                for (auto it = window->lidarDevices.cbegin(); it != window->lidarDevices.cend(); ++it) {
+                    const bool sameSerial = it.value().sn == device.sn;
+                    const bool sameHandle = it.key() == device.handle;
+                    wasKnown = wasKnown || sameSerial;
+                    if (sameSerial != sameHandle) {
                         handlesToRemove.append(it.key());
                     }
                 }
@@ -223,6 +247,9 @@ void LivoxViewerWindow::onLidarDeviceInfoChange(uint32_t handle, const LivoxLida
                     updatedDevice.diagnostic_severity = oldDevice.diagnostic_severity;
                 }
                 window->lidarDevices[device.handle] = updatedDevice;
+            }
+            for (uint32_t oldHandle : handlesToRemove) {
+                window->clearRealtimeDeviceData(oldHandle);
             }
 
             if (window->statusLabel) window->statusLabel->setText("状态: 已连接");
@@ -252,7 +279,7 @@ void LivoxViewerWindow::onLidarDeviceInfoChange(uint32_t handle, const LivoxLida
     } else {
         // 设备信息不存在时的处理逻辑
         QMetaObject::invokeMethod(window, [window, handle]() {
-            if (window->shutting_down) {
+            if (window->shutting_down || !window->sdk_started) {
                 return;
             }
 
@@ -277,6 +304,7 @@ void LivoxViewerWindow::onLidarDeviceInfoChange(uint32_t handle, const LivoxLida
                 }
             }
 
+            window->clearRealtimeDeviceData(handle);
             if (!hasRemainingDevice) {
                 if (window->statusLabel) window->statusLabel->setText("状态: 未连接");
                 window->clearCurrentDevice();
@@ -340,7 +368,9 @@ void LivoxViewerWindow::onPointCloudData(uint32_t handle, uint8_t dev_type, Livo
             if (isCurrentDevice) {
                 window->liveSlamSource.appendPointPacket(handle, dev_type, packet_copy, QStringLiteral("live"));
             }
-            window->decodePointCloudPacket(handle, dev_type, packet_copy);
+            if (isCurrentDevice || !window->hasCurrentLidarHandle) {
+                window->decodePointCloudPacket(handle, dev_type, packet_copy);
+            }
 
             // LVX2录制：在主线程中累积并分帧写入
             if (window->captureState.lvx2SaveActive) {
@@ -393,110 +423,41 @@ void LivoxViewerWindow::onPointCloudData(uint32_t handle, uint8_t dev_type, Livo
     }
 }
 
-void LivoxViewerWindow::onImuData(uint32_t handle, uint8_t dev_type, LivoxLidarEthernetPacket* data, void* client_data)
+void LivoxViewerWindow::onImuData(uint32_t handle, uint8_t, LivoxLidarEthernetPacket* data, void* client_data)
 {
-    LivoxViewerWindow* window = static_cast<LivoxViewerWindow*>(client_data);
-    if (!window || window->shutting_down || !data) {
+    auto* window = static_cast<LivoxViewerWindow*>(client_data);
+    if (!window || window->shutting_down || !data || data->data_type != kLivoxLidarImuData ||
+        !data->dot_num || data->dot_num > 100 || data->length > 1000 ||
+        data->length < offsetof(LivoxLidarEthernetPacket, data) + data->dot_num * sizeof(LivoxLidarImuRawPoint)) {
         return;
     }
-    if (data) {
-        // 数据验证
-        if (data->dot_num > 100 || data->data_type != kLivoxLidarImuData || data->length > 1000) {
-            return;
+
+    const QByteArray packet(reinterpret_cast<const char*>(data), data->length);
+    QMetaObject::invokeMethod(window, [window, handle, packet]() {
+        if (window->shutting_down || !window->sdk_started) return;
+        const auto* header = reinterpret_cast<const LivoxLidarEthernetPacket*>(packet.constData());
+        const auto* samples = reinterpret_cast<const LivoxLidarImuRawPoint*>(header->data);
+        const uint64_t ts = LivoxCore::parseLivoxTimestamp(header->timestamp);
+        const auto step = window->realtimeDeviceTimes[handle].imu.advance(ts, header->time_type);
+        if (step != RealtimeStreamTime::Step::Ignore) {
+            window->imuState.history.append(handle, packet, step == RealtimeStreamTime::Step::Reset);
         }
+        if (!window->hasCurrentLidarHandle || window->currentLidarHandle != handle) return;
 
-        // length 已包含协议包头。
-        size_t packet_size = data->length;
-
-        // 深拷贝数据包
-        uint8_t* data_copy = new uint8_t[packet_size];
-        memcpy(data_copy, data, packet_size);
-        LivoxLidarEthernetPacket* packet_copy = reinterpret_cast<LivoxLidarEthernetPacket*>(data_copy);
-
-        QMetaObject::invokeMethod(window, [window, handle, packet_copy]() {
-            if (window->shutting_down) {
-                delete[] reinterpret_cast<uint8_t*>(packet_copy);
-                return;
+        window->liveSlamSource.appendImuPacket(handle, header);
+        if (step != RealtimeStreamTime::Step::Ignore) {
+            const auto& last = samples[header->dot_num - 1];
+            QMutexLocker lock(&window->imuState.sampleMutex);
+            window->imuState.latestSample = {last.gyro_x, last.gyro_y, last.gyro_z,
+                                             last.acc_x, last.acc_y, last.acc_z, true};
+        }
+        if (window->captureState.imuSaveActive) {
+            for (int i = 0; i < header->dot_num; ++i) {
+                const auto& s = samples[i];
+                window->appendImuCsvRow(ts, s.gyro_x, s.gyro_y, s.gyro_z, s.acc_x, s.acc_y, s.acc_z);
             }
-
-            // 再次验证数据
-            if (packet_copy->dot_num > 100 || packet_copy->data_type != kLivoxLidarImuData) {
-                // logMessage(QString("设备%1 IMU数据包异常，跳过处理").arg(handle));
-                delete[] reinterpret_cast<uint8_t*>(packet_copy);
-                return;
-            }
-            // 可视化缓存按设备分组记录所有 IMU 数据，旧 dock/CSV 行为仍限定当前设备。
-            
-            // 解析IMU数据
-            if (packet_copy->data_type == kLivoxLidarImuData && packet_copy->dot_num > 0) {
-                LivoxLidarImuRawPoint* p_imu_data = (LivoxLidarImuRawPoint*)packet_copy->data;
-                const quint64 ts = LivoxCore::parseLivoxTimestamp(packet_copy->timestamp);
-                const double timestampSec = static_cast<double>(ts) * 1.0e-9;
-                const bool isCurrentDevice = window->hasCurrentLidarHandle && window->currentLidarHandle == handle;
-                if (isCurrentDevice) {
-                    window->liveSlamSource.appendImuPacket(handle, packet_copy);
-                }
-                // 仅存储最新IMU样本，避免阻塞UI
-                if (isCurrentDevice) {
-                    LivoxLidarImuRawPoint last = p_imu_data[packet_copy->dot_num - 1];
-                    {
-                        QMutexLocker lk(&window->imuState.sampleMutex);
-                        window->imuState.latestSample.gx = last.gyro_x;
-                        window->imuState.latestSample.gy = last.gyro_y;
-                        window->imuState.latestSample.gz = last.gyro_z;
-                        window->imuState.latestSample.ax = last.acc_x;
-                        window->imuState.latestSample.ay = last.acc_y;
-                        window->imuState.latestSample.az = last.acc_z;
-                        window->imuState.latestSample.have = true;
-                    }
-                }
-                {
-                    QMutexLocker lk(&window->imuState.visualizationMutex);
-                    ImuVisualizationDeviceState& deviceState = window->imuState.visualizationDevices[handle];
-                    if (deviceState.timeOriginSec < 0.0) {
-                        deviceState.timeOriginSec = timestampSec;
-                    }
-                    const double relativeSec = timestampSec - deviceState.timeOriginSec;
-                    for (uint32_t i = 0; i < packet_copy->dot_num; ++i) {
-                        const LivoxLidarImuRawPoint& s = p_imu_data[i];
-                        const ImuAttitudeEstimator::Result attitude = deviceState.estimator.update(
-                            timestampSec,
-                            s.gyro_x, s.gyro_y, s.gyro_z,
-                            s.acc_x, s.acc_y, s.acc_z);
-                        deviceState.samples.append(ImuVisualizationSample{
-                            relativeSec,
-                            s.gyro_x, s.gyro_y, s.gyro_z,
-                            s.acc_x, s.acc_y, s.acc_z,
-                            attitude.rollDeg, attitude.pitchDeg, attitude.yawDeg,
-                            attitude.orientation
-                        });
-                    }
-                    int removeCount = 0;
-                    while (removeCount < deviceState.samples.size() &&
-                           relativeSec - deviceState.samples[removeCount].timestampSec > kImuChartRetentionSec) {
-                        ++removeCount;
-                    }
-                    if (removeCount > 0) {
-                        deviceState.samples.remove(0, removeCount);
-                    }
-                    deviceState.revision = ++window->imuState.visualizationRevision;
-                }
-                // 若正在保存IMU数据，将包内样本写入CSV
-                if (isCurrentDevice && window->captureState.imuSaveActive) {
-                    for (uint32_t i = 0; i < packet_copy->dot_num; ++i) {
-                        const LivoxLidarImuRawPoint& s = p_imu_data[i];
-                        window->appendImuCsvRow(ts, s.gyro_x, s.gyro_y, s.gyro_z, s.acc_x, s.acc_y, s.acc_z);
-                    }
-                }
-                
-
-            }
-            
-            // 清理内存
-            delete[] reinterpret_cast<uint8_t*>(packet_copy);
-            
-        }, Qt::QueuedConnection);
-    }
+        }
+    }, Qt::QueuedConnection);
 }
 
 void LivoxViewerWindow::onStatusInfo(uint32_t handle, uint8_t dev_type, const char* info, void* client_data)

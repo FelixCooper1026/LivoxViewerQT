@@ -63,6 +63,8 @@ void LivoxViewerWindow::copyPlaybackSession(PlaybackControllerState& dst, const 
     dst.slidingWindowSegmentTimestamps = src.slidingWindowSegmentTimestamps;
     dst.slidingWindowSegmentLineNumbers = src.slidingWindowSegmentLineNumbers;
     dst.slidingWindowTimestamp = src.slidingWindowTimestamp;
+    dst.imuTracks = src.imuTracks;
+    dst.imuClock = src.imuClock;
     dst.imuHandleByLidarId = src.imuHandleByLidarId;
     dst.nextPlaybackImuHandle = src.nextPlaybackImuHandle;
     clearPlaybackUiPointers(dst);
@@ -265,7 +267,6 @@ void LivoxViewerWindow::closeVisualizationTab(int tabId)
             if (boundPlaybackTabId == tabId) {
                 setLvx2PlaybackPlaying(false);
             }
-            clearPlaybackImuSamples(*state);
             state->loadToken++;
         }
         playbackStatesByTab.remove(tabId);
@@ -286,6 +287,7 @@ void LivoxViewerWindow::onVisualizationFocusedTabChanged(int tabId)
     ++selectionTableGeneration;
 
     if (boundPlaybackTabId >= 0 && boundPlaybackTabId != tabId) {
+        playbackState.imuClock.pause();
         saveBoundPlaybackState();
     }
 

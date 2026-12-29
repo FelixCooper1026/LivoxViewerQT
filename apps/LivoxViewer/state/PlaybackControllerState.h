@@ -1,6 +1,7 @@
 #ifndef LIVOXVIEWER_PLAYBACKCONTROLLERSTATE_H
 #define LIVOXVIEWER_PLAYBACKCONTROLLERSTATE_H
 
+#include <QElapsedTimer>
 #include <QMap>
 #include <QString>
 #include <QtGlobal>
@@ -10,6 +11,7 @@
 
 #include "Lvx2PlaybackController.h"
 #include "PlaybackSource.h"
+#include "imu/ImuVisualizationData.h"
 #include "PointCloudFrame.h"
 
 class QLabel;
@@ -18,6 +20,33 @@ class QComboBox;
 class QSlider;
 class QTimer;
 class QWidget;
+
+struct PlaybackImuClock
+{
+    uint64_t startNs = 0;
+    uint64_t endNs = 0;
+    QElapsedTimer elapsed;
+    double fraction = 0;
+    double intervalMs = 1;
+
+    double progress() const
+    {
+        return elapsed.isValid() ? std::min(1.0, fraction + elapsed.nsecsElapsed() / (intervalMs * 1e6))
+                                 : fraction;
+    }
+
+    void pause()
+    {
+        fraction = progress();
+        elapsed.invalidate();
+    }
+
+    uint64_t timeNs() const
+    {
+        if (endNs <= startNs) return startNs;
+        return startNs + uint64_t(progress() * double(endNs - startNs - 1));
+    }
+};
 
 struct PlaybackControllerState
 {
@@ -57,6 +86,8 @@ struct PlaybackControllerState
     QVector<uint64_t> slidingWindowSegmentTimestamps;
     QVector<QVector<int>> slidingWindowSegmentLineNumbers;
     uint64_t slidingWindowTimestamp = 0;
+    PlaybackImuTracks imuTracks;
+    PlaybackImuClock imuClock;
     QMap<uint32_t, uint32_t> imuHandleByLidarId;
     uint32_t nextPlaybackImuHandle = 0x80000001u;
 
@@ -73,6 +104,8 @@ struct PlaybackControllerState
 
     void resetPlaybackImuHandles()
     {
+        imuTracks.clear();
+        imuClock = {};
         imuHandleByLidarId.clear();
         nextPlaybackImuHandle = 0x80000001u;
     }

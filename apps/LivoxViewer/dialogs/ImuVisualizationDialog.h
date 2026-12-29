@@ -2,15 +2,12 @@
 #define LIVOXVIEWER_DIALOGS_IMUVISUALIZATIONDIALOG_H
 
 #include "state/ImuRuntimeState.h"
+#include "widgets/ImuPlot.h"
 
 #include <QDialog>
 #include <QMap>
+#include <QElapsedTimer>
 #include <QPoint>
-
-#include <QtCharts/QChart>
-#include <QtCharts/QChartView>
-#include <QtCharts/QLineSeries>
-#include <QtCharts/QValueAxis>
 
 #include <cstdint>
 
@@ -39,34 +36,13 @@ protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
-    struct ChartPanel {
-        QWidget* panel = nullptr;
-        QWidget* emptyOverlay = nullptr;
-        QLabel* emptyIcon = nullptr;
-        QLabel* emptyLabel = nullptr;
-        QChart* chart = nullptr;
-        QChartView* view = nullptr;
-        QLineSeries* seriesX = nullptr;
-        QLineSeries* seriesY = nullptr;
-        QLineSeries* seriesZ = nullptr;
-        QWidget* hoverOverlay = nullptr;
-        QLabel* hoverLabel = nullptr;
-        QValueAxis* axisX = nullptr;
-        QValueAxis* axisY = nullptr;
-        QVector<ImuVisualizationSample> hoverSamples;
-        double ImuVisualizationSample::*hoverXField = nullptr;
-        double ImuVisualizationSample::*hoverYField = nullptr;
-        double ImuVisualizationSample::*hoverZField = nullptr;
-        QString hoverUnit;
-        QPoint hoverMousePos;
-        double defaultMin = 0.0;
-        double defaultMax = 1.0;
-        bool hoverActive = false;
-    };
-
+    void showEvent(QShowEvent* event) override;
+    void hideEvent(QHideEvent* event) override;
+    void syncRefreshTimer();
     QWidget* createToolbar();
     QWidget* createPlaybackControls();
-    ChartPanel createChartPanel(const QString& title, const QString& yTitle, double defaultMin, double defaultMax);
+    QWidget* createChartPanel(ImuPlot*& plot, const QString& title, const QString& yTitle,
+                              ImuPlot::Fields fields, double minimum, double maximum);
     QWidget* createOrientationPanel();
     QWidget* createRealtimeValuesPanel();
     QWidget* createDeviceCard(const ImuVisualizationDeviceDescriptor& device);
@@ -79,19 +55,6 @@ private:
     void refreshData(bool force = false);
     void resetZoom();
     void setPaused(bool paused);
-    void clearChart(ChartPanel& panel);
-    void updateChart(ChartPanel& panel,
-                     const QVector<ImuVisualizationSample>& samples,
-                     double ImuVisualizationSample::*xField,
-                     double ImuVisualizationSample::*yField,
-                     double ImuVisualizationSample::*zField);
-    void refreshChartTheme(ChartPanel& panel);
-    ChartPanel* chartPanelForViewport(QObject* watched);
-    void updateChartHover(ChartPanel& panel, const QPoint& mousePos);
-    void hideChartHover(ChartPanel& panel);
-    void positionChartEmptyOverlay(ChartPanel& panel);
-    void positionChartEmptyOverlays();
-
     LivoxViewerWindow* m_owner = nullptr;
     bool m_embedded = false;
     QListWidget* m_deviceList = nullptr;
@@ -112,18 +75,19 @@ private:
     QLabel* m_playbackFrameLabel = nullptr;
     QLabel* m_liveValueLabels[3][3] = {};
     QTimer* m_refreshTimer = nullptr;
-    ChartPanel m_accChart;
-    ChartPanel m_gyroChart;
-    ChartPanel m_attitudeChart;
+    ImuPlot* m_accChart = nullptr;
+    ImuPlot* m_gyroChart = nullptr;
+    ImuPlot* m_attitudeChart = nullptr;
+    QVector<ImuVisualizationSample> m_samples;
+    QElapsedTimer m_valuesRefresh;
+    QElapsedTimer m_deviceRefresh;
     ImuOrientationView* m_orientationView = nullptr;
     QMap<uint32_t, ImuVisualizationDeviceDescriptor> m_devicesByHandle;
     uint32_t m_currentHandle = 0;
     uint32_t m_lastSampleHandle = 0;
     uint64_t m_lastSampleRevision = 0;
-    int m_deviceRefreshElapsedMs = 0;
     bool m_haveCurrentHandle = false;
-    bool m_haveLastSampleSnapshot = false;
-    bool m_chartsCleared = false;
+    bool m_valuesDirty = false;
     bool m_paused = false;
     bool m_updatingPlaybackControls = false;
     bool m_progressSliderDragging = false;

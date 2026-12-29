@@ -208,11 +208,6 @@ static bool playbackSourceProvidesImu(Playback::SourceKind kind)
     return kind == Playback::SourceKind::Pcap || kind == Playback::SourceKind::Rosbag;
 }
 
-static uint64_t playbackImuQueryPaddingNs(const Playback::Source* source)
-{
-    return sourceNominalFrameDurationNs(source);
-}
-
 static void updatePlaybackDeviceCardState(bool visible,
                                           QToolButton* visibleButton,
                                           QLabel* modelLabel,
@@ -420,14 +415,14 @@ void LivoxViewerWindow::playbackSetModeIndex(int index)
     }
 }
 
-void LivoxViewerWindow::finishPlaybackSourceLoad(int tabId, const std::shared_ptr<Playback::Source>& source)
+void LivoxViewerWindow::finishPlaybackSourceLoad(int tabId, const std::shared_ptr<Playback::Source>& source,
+                                                 const PlaybackImuTracks& imuTracks)
 {
     PlaybackControllerState* state = playbackStateForTab(tabId);
     if (!state) {
         return;
     }
 
-    clearPlaybackImuSamples(*state);
     state->resetPlaybackImuHandles();
     state->source = source;
     state->devices = state->source ? state->source->devices() : QVector<PlaybackDeviceInfo>();
@@ -439,6 +434,9 @@ void LivoxViewerWindow::finishPlaybackSourceLoad(int tabId, const std::shared_pt
         }
     }
 
+    for (auto it = imuTracks.cbegin(); it != imuTracks.cend(); ++it) {
+        state->imuTracks.insert(playbackImuHandleForLidarId(*state, it.key()), it.value());
+    }
     state->resetSlidingWindow();
     state->path = state->source ? state->source->path() : QString();
     state->active = (state->source && state->source->frameCount() > 0);
@@ -454,11 +452,6 @@ void LivoxViewerWindow::finishPlaybackSourceLoad(int tabId, const std::shared_pt
     }
 
     rebuildLvx2DeviceTab();
-    {
-        QMutexLocker locker(&frameMutex);
-        pendingFrames.clear();
-        lastSeenTimestamp.clear();
-    }
 
     setLvx2PlaybackPlaying(false);
     updateLvx2PlaybackUi();
@@ -585,8 +578,9 @@ bool LivoxViewerWindow::loadRosbagPlaybackFile(const QString& filePath)
         auto source = std::make_shared<RosbagPlaybackSource>(int(frameIntervalMs));
         const bool ok = source->load(filePath);
         const QString errorMessage = source->errorMessage();
+        const auto imuTracks = ok ? preparePlaybackImu(*source) : PlaybackImuTracks{};
 
-        QMetaObject::invokeMethod(this, [this, tabId, currentToken, source, ok, errorMessage]() {
+        QMetaObject::invokeMethod(this, [this, tabId, currentToken, source, ok, errorMessage, imuTracks]() {
             PlaybackControllerState* state = playbackStateForTab(tabId);
             if (!state || currentToken != state->loadToken) {
                 return;
@@ -602,7 +596,7 @@ bool LivoxViewerWindow::loadRosbagPlaybackFile(const QString& filePath)
                 return;
             }
 
-            finishPlaybackSourceLoad(tabId, source);
+            finishPlaybackSourceLoad(tabId, source, imuTracks);
         }, Qt::QueuedConnection);
     }).detach();
 
@@ -618,7 +612,6 @@ void LivoxViewerWindow::closeLvx2Playback(bool clearView)
 
     setLvx2PlaybackPlaying(false);
 
-    clearPlaybackImuSamples();
     playbackState.resetPlaybackImuHandles();
     playbackState.loadToken++;
     playbackState.source.reset();
@@ -707,14 +700,6 @@ void LivoxViewerWindow::showLvx2PlaybackFrame(int playbackFrameIndex)
         return frame;
     };
 
-    uint64_t windowStartTimestamp = 0;
-    uint64_t windowEndTimestamp = 0;
-    auto refreshWindowEndpointTimestamps = [&]() {
-        if (!playbackState.slidingWindowSegmentTimestamps.isEmpty()) {
-            windowStartTimestamp = playbackState.slidingWindowSegmentTimestamps.front();
-            windowEndTimestamp = playbackState.slidingWindowSegmentTimestamps.back();
-        }
-    };
     auto recomputeSlidingWindowTimestamp = [&]() {
         uint64_t timestamp = 0;
         for (uint64_t segmentTimestamp : playbackState.slidingWindowSegmentTimestamps) {
@@ -821,7 +806,6 @@ void LivoxViewerWindow::showLvx2PlaybackFrame(int playbackFrameIndex)
         }
         playbackState.slidingWindowStart = rawStartIndex;
         playbackState.slidingWindowEnd = rawEndIndex;
-        refreshWindowEndpointTimestamps();
         updateSegmentedLegend();
     } else {
         playbackState.resetSlidingWindow();
@@ -832,9 +816,6 @@ void LivoxViewerWindow::showLvx2PlaybackFrame(int playbackFrameIndex)
         frame.timestamp = 0;
         for (int i = rawStartIndex; i < rawEndIndex; ++i) {
             const PointCloudFrame rawFrame = readRawFrame(i);
-            if (playbackState.slidingWindowSegmentTimestamps.isEmpty()) {
-                windowStartTimestamp = rawFrame.timestamp;
-            }
             frame.points += rawFrame.points;
             frame.timestamp = std::max(frame.timestamp, rawFrame.timestamp);
             playbackState.slidingWindowSegmentPointCounts.push_back(rawFrame.points.size());
@@ -842,25 +823,29 @@ void LivoxViewerWindow::showLvx2PlaybackFrame(int playbackFrameIndex)
             playbackState.slidingWindowSegmentLineNumbers.push_back(lineNumbersForPoints(rawFrame.points));
         }
         playbackState.slidingWindowTimestamp = frame.timestamp;
-        refreshWindowEndpointTimestamps();
 
         applyPointCloudPipeline(frame, pointCloudView);
         if (pointCloudView) {
             pointCloudView->updatePointCloud(std::move(frame));
         }
     }
-    if (playbackSourceProvidesImu(playbackState.source->kind())) {
-        const bool rebuildImuHistory = previousPlaybackFrame < 0 || playbackFrameIndex != previousPlaybackFrame + 1;
-        const uint64_t imuStartTimestamp =
-            rebuildImuHistory ? 0ULL
-                              : (playbackState.mode == Lvx2PlaybackMode::SlidingWindow
-                                     ? windowEndTimestamp
-                                     : windowStartTimestamp);
-        const QVector<Playback::ImuSample> imuSamples =
-            playbackState.source->readImuSamples(
-                imuStartTimestamp,
-                windowEndTimestamp + playbackImuQueryPaddingNs(playbackState.source.get()));
-        appendPlaybackImuSamples(playbackState, imuSamples, rebuildImuHistory);
+    if (!playbackState.imuTracks.isEmpty()) {
+        // A paused seek previews the complete frame. During playback sweep only
+        // the new interval, even when the sliding window contains older frames.
+        const auto& source = *playbackState.source;
+        const int first = playbackState.mode == Lvx2PlaybackMode::SlidingWindow ? rawEndIndex - 1 : rawStartIndex;
+        const uint64_t start = source.frameTimestampNs(first);
+        const uint64_t end = rawEndIndex < sourceFrameCount
+            ? source.frameTimestampNs(rawEndIndex)
+            : source.frameTimestampNs(rawEndIndex - 1) + source.nominalFrameDurationNs();
+        auto& clock = playbackState.imuClock;
+        if (playbackFrameIndex != previousPlaybackFrame || clock.startNs != start || clock.endNs != end) {
+            clock.startNs = start;
+            clock.endNs = end;
+            clock.fraction = playbackState.playing ? 0.0 : 1.0;
+            clock.elapsed.invalidate();
+            if (playbackState.playing) clock.elapsed.start();
+        }
     }
 
     playbackState.frame = playbackFrameIndex;
@@ -1386,13 +1371,22 @@ void LivoxViewerWindow::setLvx2PlaybackPlaying(bool playing)
     playbackState.playing = playing && playbackState.active && !playbackState.loading && playbackState.frameCount > 0;
 
     if (playbackState.timer) {
+        auto& clock = playbackState.imuClock;
+        clock.pause();
         if (playbackState.playing) {
             const double baseStepMs =
                 (playbackState.mode == Lvx2PlaybackMode::SlidingWindow)
                     ? double(sourceNominalFrameDurationNs(playbackState.source.get())) / 1000000.0
                     : static_cast<double>(frameIntervalMs);
             const int interval = std::max(1, static_cast<int>(baseStepMs / playbackState.speed));
-            playbackState.timer->start(interval);
+            if (playbackState.imuTracks.isEmpty()) {
+                playbackState.timer->start(interval);
+            } else {
+                if (clock.fraction >= 1.0) clock.fraction = 0;
+                clock.intervalMs = interval;
+                clock.elapsed.start();
+                playbackState.timer->start(std::max(1, int(std::round(interval * (1.0 - clock.fraction)))));
+            }
         } else {
             playbackState.timer->stop();
         }
@@ -1409,10 +1403,14 @@ void LivoxViewerWindow::onLvx2PlaybackTick()
 
     const int nextFrame = playbackState.frame + 1;
     if (nextFrame >= playbackState.frameCount) {
+        playbackState.imuClock.fraction = 1.0;
         setLvx2PlaybackPlaying(false);
         return;
     }
     showLvx2PlaybackFrame(nextFrame);
+    if (!playbackState.imuTracks.isEmpty() && playbackState.timer->interval() != int(playbackState.imuClock.intervalMs)) {
+        playbackState.timer->start(int(playbackState.imuClock.intervalMs));
+    }
 }
 
 void LivoxViewerWindow::onLvx2PlaybackSliderMoved(int value)

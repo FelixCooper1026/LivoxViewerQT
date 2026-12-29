@@ -29,8 +29,9 @@ bool LivoxViewerWindow::loadPcapPlaybackFile(const QString& filePath)
         const bool ok = source->load(filePath);
         const QString errorMessage = source->errorMessage();
         const QString warningMessage = source->warningMessage();
+        const auto imuTracks = ok ? preparePlaybackImu(*source) : PlaybackImuTracks{};
 
-        QMetaObject::invokeMethod(this, [this, tabId, currentToken, source, ok, errorMessage, warningMessage]() {
+        QMetaObject::invokeMethod(this, [this, tabId, currentToken, source, ok, errorMessage, warningMessage, imuTracks]() {
             PlaybackControllerState* state = playbackStateForTab(tabId);
             if (!state || currentToken != state->loadToken) {
                 return;
@@ -46,7 +47,7 @@ bool LivoxViewerWindow::loadPcapPlaybackFile(const QString& filePath)
                 return;
             }
 
-            finishPlaybackSourceLoad(tabId, source);
+            finishPlaybackSourceLoad(tabId, source, imuTracks);
             if (!warningMessage.isEmpty()) {
                 QMessageBox::warning(this, "播放Pcap文件", warningMessage);
             }
