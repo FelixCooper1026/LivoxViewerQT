@@ -78,7 +78,7 @@ LivoxViewerQT/
 - LZ4 1.10.0、MCAP C++ 2.1.3、Zstd 1.5.7
 - OpenMP C++ runtime/compiler support
 - Windows：MSVC、Npcap Runtime、Npcap SDK 1.16
-- Linux：Qt 开发包、OpenMP、`libpcap-dev`、`pthread`、`dl`、`m`
+- Linux：Qt 开发包、OpenMP、`libpcap-dev`、`pthread`、`dl`、`m`，角度分辨率分析需要 Python 3.8 及以上版本
 
 无需预先安装系统 Boost 或完整 PCL。依赖安装脚本会下载 Boost 1.82.0 并编译 GTSAM 所需组件；PCL 接口由项目内 `fast_lio_compat` 最小兼容层提供，无需安装完整 PCL。
 
@@ -118,6 +118,8 @@ cmake --build $buildDir --config Release --target LivoxViewerQT SlamReplayTool -
 ```
 
 Linux 构建：
+
+`LivoxViewerQT` 在配置时检查 Python 环境中的 NumPy、SciPy 和 Matplotlib。若依赖不满足要求，首次构建会在构建目录下创建 `angle-spacing-venv` 并通过 pip 下载依赖，无需修改系统 Python。使用 Ubuntu 或 Debian 自带的 Python 时，可先运行 `sudo apt install python3-venv`。离线构建请提前准备满足 [分析依赖](tools/AngleSpacingTool/requirements.txt) 的环境，并在配置 CMake 时传入 `-DPython3_EXECUTABLE=/绝对路径/bin/python`。deb 和 AppImage 已内置分析程序。
 
 ```bash
 bash scripts/setup_third_party.sh

@@ -423,11 +423,17 @@ private:
             const auto script = app.filePath(QStringLiteral("angle-spacing/angle_spacing.py"));
 #ifdef Q_OS_WIN
             backend = QStandardPaths::findExecutable(QStringLiteral("python"));
+#elif defined(Q_OS_LINUX)
+            backend = QStringLiteral(ANGLE_SPACING_PYTHON);
 #else
             backend = QStandardPaths::findExecutable(QStringLiteral("python3"));
 #endif
-            if (!QFileInfo(script).isFile() || backend.isEmpty()) {
-                status->setText(QStringLiteral("未找到角度分析后端。请使用完整安装包，或为开发构建配置 Python。"));
+            if (!QFileInfo(script).isFile()) {
+                status->setText(QStringLiteral("未找到角度分析脚本：%1").arg(script));
+                return;
+            }
+            if (!QFileInfo(backend).isExecutable()) {
+                status->setText(QStringLiteral("未找到可用的 Python 解释器，请检查构建环境。\n%1").arg(backend));
                 return;
             }
             scriptArgs << script;
@@ -551,8 +557,12 @@ private:
             details = QStringLiteral("读取 PCAPNG 需要可用的 Npcap，请确认已安装。");
         else if (has("only one lidar"))
             details = QStringLiteral("录制中含多台雷达，请先拆分为单台雷达的数据。");
-        else if (has("No module named") || has("Failed to execute script"))
-            details = QStringLiteral("分析组件缺少运行依赖，请重新安装完整软件包。");
+        else if (has("No module named")) {
+            const auto missing = raw.section(QStringLiteral("No module named "), -1).section(QLatin1Char('\n'), 0, 0);
+            details = QStringLiteral("分析组件缺少模块 %1。\n运行程序：%2").arg(missing, backend);
+            if (analysisArgs.first().endsWith(QStringLiteral(".py")))
+                details += QStringLiteral("\n请检查该环境中的 NumPy、SciPy 和 Matplotlib，或重新配置并构建项目。");
+        }
         else if (has("lacks reliable point timing"))
             details = QStringLiteral("文件没有可靠的点级时间戳。请改用“按完整录制帧”。");
         else if (has("No window could estimate"))

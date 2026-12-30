@@ -921,6 +921,40 @@ set_target_properties(AngleSpacingTool PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CM
 
 # Stage the shared analysis backend next to the Viewer.
 add_dependencies(LivoxViewerQT AngleSpacingTool)
+if(IS_LINUX)
+    # A desktop launch need not inherit the build shell's PATH or active virtualenv.
+    if(DEFINED ENV{LIVOX_ANGLE_SPACING_PYTHON})
+        set(Python3_EXECUTABLE "$ENV{LIVOX_ANGLE_SPACING_PYTHON}")
+    endif()
+    find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
+
+    set(angle_python "${Python3_EXECUTABLE}")
+    string(CONCAT angle_probe
+        "import sys, scipy, matplotlib; from numpy.lib import NumpyVersion; "
+        "from scipy.spatial import Delaunay, QhullError, cKDTree; "
+        "matplotlib.use('Agg'); import matplotlib.pyplot; "
+        "sys.exit(NumpyVersion(scipy.__version__) < '1.8.0' or NumpyVersion(matplotlib.__version__) < '3.6.0')")
+    execute_process(COMMAND "${angle_python}" -c "${angle_probe}"
+        RESULT_VARIABLE angle_missing_deps ERROR_QUIET)
+    if(angle_missing_deps)
+        set(angle_env "${CMAKE_CURRENT_BINARY_DIR}/angle-spacing-venv")
+        set(angle_python "${angle_env}/bin/python")
+        set(angle_requirements "${CMAKE_CURRENT_SOURCE_DIR}/tools/AngleSpacingTool/requirements.txt")
+        message(STATUS "Preparing angle analysis dependencies in ${angle_env} (requires python3-venv)")
+        add_custom_command(OUTPUT "${angle_env}/ready"
+            COMMAND "${Python3_EXECUTABLE}" -m venv "${angle_env}"
+            COMMAND "${angle_python}" -m pip install --only-binary=:all: -r "${angle_requirements}"
+            COMMAND "${angle_python}" -c "${angle_probe}"
+            COMMAND "${CMAKE_COMMAND}" -E touch "${angle_env}/ready"
+            DEPENDS "${angle_requirements}" "${Python3_EXECUTABLE}"
+            COMMENT "Installing NumPy, SciPy and Matplotlib for angle analysis"
+            VERBATIM)
+        add_custom_target(AngleSpacingRuntime DEPENDS "${angle_env}/ready")
+        add_dependencies(LivoxViewerQT AngleSpacingRuntime)
+    endif()
+    set_property(SOURCE apps/LivoxViewer/dialogs/AngleSpacingDialog.cpp APPEND PROPERTY
+        COMPILE_DEFINITIONS "ANGLE_SPACING_PYTHON=\"${angle_python}\"")
+endif()
 set(ANGLE_SPACING_SCRIPTS
     "${CMAKE_CURRENT_SOURCE_DIR}/tools/AngleSpacingTool/angle_spacing.py"
     "${CMAKE_CURRENT_SOURCE_DIR}/tools/AngleSpacingTool/report_zh.py"
