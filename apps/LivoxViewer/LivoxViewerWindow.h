@@ -96,6 +96,7 @@ class QDragEnterEvent;
 class QDropEvent;
 QT_END_NAMESPACE
 class SlamControlDialog;
+class SelectionThicknessPanel;
 class SlamUiBridge;
 class PacketCaptureDialog;
 QT_BEGIN_NAMESPACE
@@ -281,7 +282,12 @@ private:
     void syncPointCloudStlModelAction();
     void syncPointCloudEdlAction();
     void syncPointCloudToolActions();
-    void setPointCloudSelectionEnabled(bool enabled);
+    void createPointCloudToolBars();
+    void updatePointCloudToolBarGeometry();
+    void setPointCloudTool(PointCloudToolMode mode);
+    void activatePointCloudSubtool(int index);
+    QList<QDockWidget*> visibleRightDocks() const;
+    void showRightDocks(const QList<QDockWidget*>& docks, QDockWidget* active);
     void clearSelectionTableAndSummary();
     QVector<PointCloudView*> pointCloudViews() const;
     void forEachPointCloudView(const std::function<void(PointCloudView*)>& callback) const;
@@ -405,8 +411,7 @@ private:
     QDockWidget* slamStatusDock = nullptr;
     QToolBar* mainToolBar;
     QDockWidget* activeRightDock = nullptr;
-    bool restoreRightParamsDock = true;
-    bool restoreRightAttrDock = false;
+    QList<QDockWidget*> hiddenRightDocks;
     QAction* actionStartSdk;
     QAction* actionStopSdk;
     QAction* actionRefresh;
@@ -601,7 +606,12 @@ private:
     QTableView* selectionTable = nullptr;
     // 点属性弹窗
     QDockWidget* attrDock = nullptr;
+    QDockWidget* measurementDock = nullptr;
+    QScrollArea* measurementPanel = nullptr;
+    QWidget* selectionBar = nullptr;
+    QWidget* measurementBar = nullptr;
     QLabel* selectionSummaryLabel = nullptr;
+    SelectionThicknessPanel* thicknessPanel = nullptr;
     QTableView* attrTable = nullptr;
     // 采集控制
     CaptureSessionState captureState;
@@ -654,13 +664,10 @@ private:
     // 实时框选支持
     int lastSelectionCount = -1;
     quint64 selectionTableGeneration = 0;
-    bool selectionRightDockStateSaved = false;
-    bool selectionRestoreRightPanelVisible = false;
-    bool selectionRestoreParamsDockVisible = false;
-    bool selectionRestoreAttrDockVisible = false;
-    QPointer<QDockWidget> selectionRestoreActiveRightDock;
-
-    // 测距暂停播放
+    QList<QDockWidget*> docksBeforeTool;
+    QDockWidget* activeDockBeforeTool = nullptr;
+    bool rightPanelWasHidden = false;
+    int currentSubtool = 0;
     PointCloudToolMode pointCloudToolMode = PointCloudToolMode::None;
     bool pointCloudVisualizationBeforeMeasurement = true;
     bool pointCloudVisualizationBeforeCrossSection = true;

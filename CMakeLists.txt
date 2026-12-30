@@ -367,6 +367,8 @@ set(SOURCES
     apps/LivoxViewer/actions/PointCloudRuntimeActions.cpp
     apps/LivoxViewer/actions/PointCloudRecordingActions.cpp
     apps/LivoxViewer/actions/PointCloudSelectionActions.cpp
+    apps/LivoxViewer/panels/PointCloudTools.cpp
+    apps/LivoxViewer/widgets/SelectionThicknessPanel.cpp
     apps/LivoxViewer/actions/ImuActions.cpp
     apps/LivoxViewer/actions/SerialGpsActions.cpp
     apps/LivoxViewer/actions/LidarSdkActions.cpp
@@ -382,6 +384,7 @@ set(SOURCES
     libs/PointCloud/src/PointCloudDecoder.cpp
     libs/PointCloud/src/PointCloudColorizer.cpp
     libs/PointCloud/src/PointCloudFilter.cpp
+    libs/PointCloud/src/PointCloudThickness.cpp
     libs/PointCloud/src/PointCloudProjection.cpp
     libs/PointCloud/src/PointCloudCrossSection.cpp
     plugins/StlModel/StlModelLoader.cpp
@@ -459,6 +462,8 @@ set(SOURCES
     libs/PointCloud/include/PointCloudDecoder.h
     libs/PointCloud/include/PointCloudColorizer.h
     libs/PointCloud/include/PointCloudFilter.h
+    libs/PointCloud/include/PointCloudThickness.h
+    apps/LivoxViewer/widgets/SelectionThicknessPanel.h
     libs/PointCloud/include/PointCloudProjection.h
     libs/PointCloud/include/PointCloudCrossSection.h
     libs/PointCloud/include/PointCloudPipeline.h
@@ -937,6 +942,17 @@ if(IS_LINUX)
     execute_process(COMMAND "${angle_python}" -c "${angle_probe}"
         RESULT_VARIABLE angle_missing_deps ERROR_QUIET)
     if(angle_missing_deps)
+        # Debian and Ubuntu can ship venv without the ensurepip module it needs.
+        execute_process(COMMAND "${Python3_EXECUTABLE}" -c "import venv, ensurepip"
+            RESULT_VARIABLE angle_missing_venv ERROR_QUIET)
+    endif()
+    if(angle_missing_deps AND angle_missing_venv)
+        message(WARNING
+            "Angle analysis dependencies are missing and ${Python3_EXECUTABLE} cannot create a venv with pip. "
+            "Building the Viewer without automatic angle analysis setup. "
+            "On Ubuntu/Debian run sudo apt install python${Python3_VERSION_MAJOR}.${Python3_VERSION_MINOR}-venv "
+            "and rerun CMake or scripts/compile.sh.")
+    elseif(angle_missing_deps)
         set(angle_env "${CMAKE_CURRENT_BINARY_DIR}/angle-spacing-venv")
         set(angle_python "${angle_env}/bin/python")
         set(angle_requirements "${CMAKE_CURRENT_SOURCE_DIR}/tools/AngleSpacingTool/requirements.txt")

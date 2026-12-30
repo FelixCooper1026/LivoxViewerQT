@@ -192,6 +192,7 @@ int LivoxViewerWindow::createOfflinePointCloudTab(const QString& filePath)
     view->setSelectionModeEnabled(pointCloudToolMode == PointCloudToolMode::Selection);
     view->resetView();
     connect(view, &PointCloudView::lvx2FileDropped, this, &LivoxViewerWindow::onLvx2PlaybackFileDropped);
+    connect(view, &PointCloudView::measurementUpdated, this, &LivoxViewerWindow::onMeasurementUpdated);
     connect(view, &PointCloudView::selectionPointsReady, this, &LivoxViewerWindow::onSelectionPointsReady);
     connect(view, &PointCloudView::crossSectionChanged, this, [this](int clippedPointCount, int sourcePointCount) {
         if (pointCloudToolMode == PointCloudToolMode::CrossSection && statusLabelBar) {
@@ -321,20 +322,19 @@ void LivoxViewerWindow::onVisualizationFocusedTabChanged(int tabId)
         activeVisualizationTabId = -1;
     }
 
-    if (pointCloudToolMode == PointCloudToolMode::Measurement) {
-        forEachPointCloudView([this](PointCloudView* view) {
-            view->setMeasurementModeEnabled(view == pointCloudView);
-        });
+    if (pointCloudToolMode == PointCloudToolMode::Measurement || pointCloudToolMode == PointCloudToolMode::Selection) {
         if (!pointCloudView) {
-            pointCloudToolMode = PointCloudToolMode::None;
-            onPointCloudVisualizationToggled(pointCloudVisualizationBeforeMeasurement);
-        }
-    } else if (pointCloudToolMode == PointCloudToolMode::Selection) {
-        if (!pointCloudView) {
-            setPointCloudSelectionEnabled(false);
+            setPointCloudTool(PointCloudToolMode::None);
         } else {
-            pointCloudView->setSelectionModeEnabled(true);
-            updateSelectionTableAndLog();
+            if (pointCloudToolMode == PointCloudToolMode::Measurement) {
+                forEachPointCloudView([this](PointCloudView* view) {
+                    view->setMeasurementModeEnabled(view == pointCloudView);
+                });
+            } else {
+                pointCloudView->setSelectionModeEnabled(true);
+                updateSelectionTableAndLog();
+            }
+            activatePointCloudSubtool(currentSubtool);
         }
     } else if (pointCloudToolMode == PointCloudToolMode::CrossSection &&
                !pointCloudView && pointCloudCrossSectionAction) {

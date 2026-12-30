@@ -698,6 +698,7 @@ QMenu* LivoxViewerWindow::createPopupMenu()
     menu->addAction(lvx2FileDock->toggleViewAction());
     menu->addAction(logDock->toggleViewAction());
     menu->addAction(attrDock->toggleViewAction());
+    menu->addAction(measurementDock->toggleViewAction());
     return menu;
 }
 
@@ -970,8 +971,7 @@ void LivoxViewerWindow::createMenusAndActions()
                                  (slamInfoDock && slamInfoDock->isVisible());
         const bool bottomVisible = (logDock && logDock->isVisible()) ||
                                    (slamStatusDock && slamStatusDock->isVisible());
-        const bool rightVisible = (paramsDock && paramsDock->isVisible()) ||
-                                  (attrDock && attrDock->isVisible());
+        const bool rightVisible = !visibleRightDocks().isEmpty();
         leftPanelButton->setChecked(leftVisible);
         bottomPanelButton->setChecked(bottomVisible);
         rightPanelButton->setChecked(rightVisible);
@@ -987,24 +987,15 @@ void LivoxViewerWindow::createMenusAndActions()
     };
 
     connect(this, &QMainWindow::tabifiedDockWidgetActivated, this, [this](QDockWidget* dock) {
-        if (dock == paramsDock || dock == attrDock) {
+        if (dock == paramsDock || dock == attrDock || dock == measurementDock) {
             activeRightDock = dock;
         }
     });
-    connect(paramsDock, &QDockWidget::visibilityChanged, this, [this](bool visible) {
-        if (visible && !attrDock->isVisible()) {
-            activeRightDock = paramsDock;
-        } else if (!visible && activeRightDock == paramsDock) {
-            activeRightDock = attrDock->isVisible() ? attrDock : nullptr;
-        }
-    });
-    connect(attrDock, &QDockWidget::visibilityChanged, this, [this](bool visible) {
-        if (visible && !paramsDock->isVisible()) {
-            activeRightDock = attrDock;
-        } else if (!visible && activeRightDock == attrDock) {
-            activeRightDock = paramsDock->isVisible() ? paramsDock : nullptr;
-        }
-    });
+    for (auto* dock : {paramsDock, attrDock, measurementDock}) {
+        connect(dock, &QDockWidget::visibilityChanged, this, [this, dock](bool visible) {
+            if (visible) activeRightDock = dock;
+        });
+    }
 
     connect(leftPanelButton, &QToolButton::clicked, this, [this, syncPanelButtons]() {
         const bool visible = (networkDock && networkDock->isVisible()) ||
@@ -1047,34 +1038,20 @@ void LivoxViewerWindow::createMenusAndActions()
         syncPanelButtons();
     });
     connect(rightPanelButton, &QToolButton::clicked, this, [this, syncPanelButtons]() {
-        const bool visible = (paramsDock && paramsDock->isVisible()) ||
-                             (attrDock && attrDock->isVisible());
-        if (visible) {
-            restoreRightParamsDock = paramsDock->isVisible();
-            restoreRightAttrDock = attrDock->isVisible();
-            if (activeRightDock != paramsDock && activeRightDock != attrDock) {
-                activeRightDock = restoreRightAttrDock ? attrDock : paramsDock;
-            }
-            paramsDock->hide();
-            attrDock->hide();
+        const auto visible = visibleRightDocks();
+        if (!visible.isEmpty()) {
+            hiddenRightDocks = visible;
+            auto* active = activeRightDock;
+            for (auto* dock : visible) dock->hide();
+            activeRightDock = active;
         } else {
-            paramsDock->setVisible(restoreRightParamsDock);
-            attrDock->setVisible(restoreRightAttrDock);
-            if (activeRightDock == attrDock && restoreRightAttrDock) {
-                attrDock->raise();
-            } else if (restoreRightParamsDock) {
-                paramsDock->raise();
-                activeRightDock = paramsDock;
-            } else if (restoreRightAttrDock) {
-                attrDock->raise();
-                activeRightDock = attrDock;
-            }
+            showRightDocks(hiddenRightDocks, activeRightDock);
         }
         syncPanelButtons();
     });
     connect(settingsButton, &QToolButton::clicked, this, &LivoxViewerWindow::showPreferencesDialog);
 
-    for (QDockWidget* dock : {networkDock, lidarDevicesDock, imuDock, lvx2FileDock, slamInfoDock, logDock, slamStatusDock, paramsDock, attrDock}) {
+    for (QDockWidget* dock : {networkDock, lidarDevicesDock, imuDock, lvx2FileDock, slamInfoDock, logDock, slamStatusDock, paramsDock, attrDock, measurementDock}) {
         connect(dock, &QDockWidget::visibilityChanged, panelControls, syncPanelButtons);
     }
     syncPanelButtons();
@@ -1091,6 +1068,7 @@ void LivoxViewerWindow::createMenusAndActions()
     viewMenu->addAction(slamInfoDock->toggleViewAction());
     viewMenu->addAction(paramsDock->toggleViewAction());
     viewMenu->addAction(attrDock->toggleViewAction());
+    viewMenu->addAction(measurementDock->toggleViewAction());
     viewMenu->addAction(imuDock->toggleViewAction());
     viewMenu->addAction(logDock->toggleViewAction());
     viewMenu->addAction(slamStatusDock->toggleViewAction());

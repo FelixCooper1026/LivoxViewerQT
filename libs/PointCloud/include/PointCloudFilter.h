@@ -23,6 +23,12 @@ struct Box {
     }
 };
 
+struct FovRegion {
+    bool enabled = false;
+    int yawStart = 0, yawStop = 360;
+    int pitchStart = -10, pitchStop = 60;
+};
+
 struct Config {
     bool showNoisePoints = true;
     bool removeNoisePoints = false;
@@ -37,6 +43,7 @@ struct Config {
     bool boxEnabled = false;
     Box roi{{-10, 10}, {-10, 10}, {-5, 5}};
 
+    std::array<FovRegion, 2> fovRegions{};
     bool passEnabled = false;
     Box pass{{-5, 5}, {-5, 5}, {-5, 5}};
     bool keepInside = true;
@@ -51,7 +58,8 @@ struct Config {
 
     bool enabled() const
     {
-        return voxelEnabled || ((showNoisePoints || removeNoisePoints) &&
+        return fovRegions[0].enabled || fovRegions[1].enabled || voxelEnabled ||
+            ((showNoisePoints || removeNoisePoints) &&
             (!noiseTags.isEmpty() || passEnabled || statisticalEnabled || radiusEnabled));
     }
 };

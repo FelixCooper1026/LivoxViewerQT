@@ -169,6 +169,7 @@ void LivoxViewerWindow::initializeUserInterface()
     realtimePointCloudView->setEdlConfig(pointCloudEdlConfig);
     pointCloudView = realtimePointCloudView;
     connect(realtimePointCloudView, &PointCloudView::lvx2FileDropped, this, &LivoxViewerWindow::onLvx2PlaybackFileDropped);
+    connect(realtimePointCloudView, &PointCloudView::measurementUpdated, this, &LivoxViewerWindow::onMeasurementUpdated);
     connect(realtimePointCloudView, &PointCloudView::selectionPointsReady, this, &LivoxViewerWindow::onSelectionPointsReady);
     realtimeVisualizationTabId = visualizationWorkspace->addTab(
         VisualizationWorkspace::TabKind::RealtimePointCloud,
@@ -203,6 +204,7 @@ void LivoxViewerWindow::initializeUserInterface()
 
     createPlaybackBar(visualizationWorkspace);
     createSlamControlBar(visualizationWorkspace);
+    createPointCloudToolBars();
 
     centralLayout->addWidget(visualizationWorkspace, 1);
     setCentralWidget(centralContainer);
@@ -228,6 +230,7 @@ void LivoxViewerWindow::initializeUserInterface()
     slamInfoDock->setMinimumWidth(kDevicesDockMinWidth);
     paramsDock->setMinimumWidth(kParamsDockMinWidth);
     attrDock->setMinimumWidth(kParamsDockMinWidth);
+    measurementDock->setMinimumWidth(kParamsDockMinWidth);
 
     // 初始布局尺寸（近似 CloudCompare）：左侧窄、右侧中、底部适中
     const int devicesDockWidth = preferredDockWidth(width(), 15, kDevicesDockMinWidth, kDevicesDockMaxWidth);

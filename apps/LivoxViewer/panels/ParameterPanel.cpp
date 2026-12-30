@@ -2,6 +2,7 @@
 #include "NetworkInterfaceService.h"
 #include "LidarParameterService.h"
 #include "widgets/ParameterOptionButtons.h"
+#include "widgets/SelectionThicknessPanel.h"
 #include "widgets/SwitchCheckBox.h"
 #include <QAbstractSpinBox>
 #include <QApplication>
@@ -207,6 +208,49 @@ QFrame* createConfigPanelSection(const QString& title, QWidget* content, QWidget
     return section;
 }
 
+QTabWidget* createPanelTabs(QWidget* parent, const QString& name)
+{
+    auto* tabs = new QTabWidget(parent);
+    tabs->setObjectName(name);
+    tabs->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    tabs->setMinimumWidth(0);
+    tabs->setDocumentMode(true);
+    tabs->tabBar()->setDrawBase(false);
+    tabs->tabBar()->setExpanding(false);
+    tabs->tabBar()->setElideMode(Qt::ElideNone);
+    tabs->tabBar()->setUsesScrollButtons(false);
+    tabs->setStyleSheet(QStringLiteral(
+        "QTabWidget#%1::pane {"
+        "  border: none;"
+        "}"
+        "QTabWidget#%1 QTabBar {"
+        "  qproperty-drawBase: false;"
+        "  border: none;"
+        "  background: transparent;"
+        "}"
+        "QTabWidget#%1 QTabBar::base {"
+        "  border: none;"
+        "  background: transparent;"
+        "}"
+        "QTabWidget#%1 QTabBar::tab {"
+        "  border: none;"
+        "  border-bottom: 2px solid transparent;"
+        "  background: transparent;"
+        "  padding: 5px 8px;"
+        "  margin-right: 2px;"
+        "}"
+        "QTabWidget#%1 QTabBar::tab:selected {"
+        "  color: #2f8cff;"
+        "  border-bottom-color: #2f8cff;"
+        "  font-weight: 600;"
+        "}"
+        "QTabWidget#%1 QTabBar::tab:!selected {"
+        "  color: palette(window-text);"
+        "}"
+    ).arg(name));
+    return tabs;
+}
+
 } // namespace
 
 void LivoxViewerWindow::createParameterPanel()
@@ -248,9 +292,14 @@ void LivoxViewerWindow::createParameterPanel()
     hiddenAttrTitleBar->setFixedHeight(0);
     attrDock->setTitleBarWidget(hiddenAttrTitleBar);
 
-    QWidget* attrContent = new QWidget(attrDock);
+    auto* attrPages = new QWidget(attrDock);
+    auto* pagesLayout = new QVBoxLayout(attrPages);
+    pagesLayout->setContentsMargins(8, 8, 8, 8);
+    auto* tabs = createPanelTabs(attrPages, QStringLiteral("SelectionTabs"));
+    pagesLayout->addWidget(tabs);
+    QWidget* attrContent = new QWidget(tabs);
     QVBoxLayout* attrLayout = new QVBoxLayout(attrContent);
-    attrLayout->setContentsMargins(8, 8, 8, 8);
+    attrLayout->setContentsMargins(0, 8, 0, 0);
     attrLayout->setSpacing(8);
 
     QFrame* selectionSummaryCard = new QFrame(attrContent);
@@ -267,13 +316,8 @@ void LivoxViewerWindow::createParameterPanel()
     QVBoxLayout* summaryLayout = new QVBoxLayout(selectionSummaryCard);
     summaryLayout->setContentsMargins(10, 8, 10, 8);
     summaryLayout->setSpacing(4);
-    QLabel* summaryTitle = new QLabel("框选统计", selectionSummaryCard);
-    QFont summaryTitleFont = summaryTitle->font();
-    summaryTitleFont.setBold(true);
-    summaryTitle->setFont(summaryTitleFont);
     selectionSummaryLabel = new QLabel("未框选点云", selectionSummaryCard);
     selectionSummaryLabel->setWordWrap(true);
-    summaryLayout->addWidget(summaryTitle);
     summaryLayout->addWidget(selectionSummaryLabel);
     attrLayout->addWidget(selectionSummaryCard);
 
@@ -285,8 +329,10 @@ void LivoxViewerWindow::createParameterPanel()
     attrTable->horizontalHeader()->setStretchLastSection(true);
     attrTable->setSortingEnabled(true);
     attrLayout->addWidget(attrTable);
-    attrContent->setLayout(attrLayout);
-    attrDock->setWidget(attrContent);
+    tabs->addTab(attrContent, "框选统计");
+    thicknessPanel = new SelectionThicknessPanel(tabs);
+    tabs->addTab(thicknessPanel, "厚度分析");
+    attrDock->setWidget(attrPages);
     addDockWidget(Qt::RightDockWidgetArea, attrDock);
     attrDock->hide();
 
@@ -307,44 +353,7 @@ void LivoxViewerWindow::createParameterPanel()
     for (uint16_t key : statusKeysVec) this->parameterState.statusKeys.insert(key);
 
     // 参数标签
-    paramTabWidget = new QTabWidget(paramsDockContent);
-    paramTabWidget->setObjectName(QStringLiteral("ParameterTabs"));
-    paramTabWidget->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-    paramTabWidget->setMinimumWidth(0);
-    paramTabWidget->setDocumentMode(true);
-    paramTabWidget->tabBar()->setDrawBase(false);
-    paramTabWidget->tabBar()->setExpanding(false);
-    paramTabWidget->tabBar()->setElideMode(Qt::ElideNone);
-    paramTabWidget->tabBar()->setUsesScrollButtons(false);
-    paramTabWidget->setStyleSheet(QStringLiteral(
-        "QTabWidget#ParameterTabs::pane {"
-        "  border: none;"
-        "}"
-        "QTabWidget#ParameterTabs QTabBar {"
-        "  qproperty-drawBase: false;"
-        "  border: none;"
-        "  background: transparent;"
-        "}"
-        "QTabWidget#ParameterTabs QTabBar::base {"
-        "  border: none;"
-        "  background: transparent;"
-        "}"
-        "QTabWidget#ParameterTabs QTabBar::tab {"
-        "  border: none;"
-        "  border-bottom: 2px solid transparent;"
-        "  background: transparent;"
-        "  padding: 5px 8px;"
-        "  margin-right: 2px;"
-        "}"
-        "QTabWidget#ParameterTabs QTabBar::tab:selected {"
-        "  color: #2f8cff;"
-        "  border-bottom-color: #2f8cff;"
-        "  font-weight: 600;"
-        "}"
-        "QTabWidget#ParameterTabs QTabBar::tab:!selected {"
-        "  color: palette(window-text);"
-        "}"
-    ));
+    paramTabWidget = createPanelTabs(paramsDockContent, QStringLiteral("ParameterTabs"));
 
     // 基本配置页
     QWidget* basicTab = new QWidget();
@@ -794,6 +803,21 @@ void LivoxViewerWindow::createParameterPanel()
 
     addDockWidget(Qt::RightDockWidgetArea, paramsDock);
     tabifyDockWidget(paramsDock, attrDock);
+    measurementDock = new QDockWidget("测量", this);
+    measurementDock->setObjectName("MeasurementDock");
+    measurementDock->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
+    auto* title = new QWidget(measurementDock);
+    title->setFixedHeight(0);
+    measurementDock->setTitleBarWidget(title);
+    measurementPanel = new QScrollArea(measurementDock);
+    measurementPanel->setFrameShape(QFrame::NoFrame);
+    measurementPanel->setWidgetResizable(true);
+    measurementDock->setWidget(measurementPanel);
+    addDockWidget(Qt::RightDockWidgetArea, measurementDock);
+    tabifyDockWidget(paramsDock, measurementDock);
+    measurementDock->hide();
+    hiddenRightDocks = {paramsDock};
+    onMeasurementUpdated();
     paramsDock->raise();
     activeRightDock = paramsDock;
     attrDock->hide();

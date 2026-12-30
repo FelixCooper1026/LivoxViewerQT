@@ -3,7 +3,8 @@
 
 #include <QColorDialog>
 #include <QListWidget>
-#include <QMessageBox>
+#include <QTabWidget>
+#include <QScrollBar>
 #include <QRadioButton>
 #include <QScreen>
 #include <QSignalBlocker>
@@ -53,12 +54,13 @@ private:
     QPushButton* swatch = new QPushButton;
 
     void load();
-    QGridLayout* section(QVBoxLayout* column, const QString& name, bool& enabled);
+    QGridLayout* section(QVBoxLayout* column, const QString& name, bool& enabled, bool flat = false);
     QDoubleSpinBox* number(float& value, double low, double high, double step, int decimals = 2);
     QSpinBox* integer(int& value, int max);
     void range(QGridLayout* grid, const QString& title, Range& value, double low, double high);
     void box(QGridLayout* grid, Box& value);
     QGroupBox* buildRoi();
+    void buildFov(QVBoxLayout* column);
     void buildGeometry(QVBoxLayout* column);
     void buildTags(QVBoxLayout* column);
     void syncTag(int value);
@@ -66,14 +68,14 @@ private:
     void setNoiseColor(const QColor& color);
 };
 
-QGridLayout* FilterDialog::section(QVBoxLayout* column, const QString& name, bool& enabled)
+QGridLayout* FilterDialog::section(QVBoxLayout* column, const QString& name, bool& enabled, bool flat)
 {
     auto* check = new QCheckBox(name);
-    auto* panel = new QGroupBox;
+    QWidget* panel = flat ? new QWidget : new QGroupBox;
     auto* grid = new QGridLayout(panel);
-    grid->setContentsMargins(9, 6, 9, 6);
+    grid->setContentsMargins(flat ? QMargins() : QMargins(9, 6, 9, 6));
     grid->setVerticalSpacing(4);
-    grid->setHorizontalSpacing(7);
+    grid->setHorizontalSpacing(flat ? 3 : 7);
     column->addWidget(check);
     column->addWidget(panel);
     connect(check, &QCheckBox::toggled, panel, &QWidget::setEnabled);
@@ -124,7 +126,7 @@ QSpinBox* FilterDialog::integer(int& value, int max)
 
 void FilterDialog::range(QGridLayout* grid, const QString& title, Range& value, double low, double high)
 {
-    const int row = grid->count() / 4;
+    const int row = grid->count() ? grid->rowCount() : 0;
     auto* from = number(value.min, low, high, 0.1);
     auto* to = number(value.max, low, high, 0.1);
     grid->addWidget(new QLabel(title), row, 0);
@@ -150,24 +152,94 @@ QGroupBox* FilterDialog::buildRoi()
 {
     auto* group = new QGroupBox("ROI 设置（滤波生效范围）");
     auto* area = new QVBoxLayout(group);
-    area->addWidget(new QLabel("仅对所有已启用范围的交集执行滤波，范围外的点保持不变。未启用任何范围时，滤波对全部点云生效。"));
+    auto* hint = new QLabel("仅在已启用范围的交集内滤波，范围外保持原样。未启用 ROI 时对所有点生效。");
+    hint->setWordWrap(true);
+    area->addWidget(hint);
     auto* row = new QHBoxLayout;
     area->addLayout(row);
     row->setSpacing(12);
-    auto region = [this, row](const QString& title, bool& enabled) {
-        auto* column = new QVBoxLayout;
-        column->setSpacing(4);
-        row->addLayout(column, 1);
-        return section(column, title, enabled);
-    };
+    auto* left = new QVBoxLayout;
+    auto* right = new QVBoxLayout;
+    left->setSpacing(6);
+    right->setSpacing(6);
+    auto* divider = new QFrame;
+    divider->setFixedWidth(1);
+    divider->setStyleSheet("background: palette(mid);");
+    row->addLayout(left, 1);
+    row->addWidget(divider);
+    row->addLayout(right, 1);
 
-    auto* fov = region("传感器视场角 (FOV)", config.fovEnabled);
-    range(fov, "水平视场角 H-FOV (°)", config.horizontal, -180, 180);
-    range(fov, "垂直视场角 V-FOV (°)", config.vertical, -90, 90);
-    auto* radial = region("径向距离范围 (Radial Distance / 球壳)", config.radialEnabled);
-    range(radial, "径向距离 R (m)", config.radial, 0, 100000);
-    box(region("3D 笛卡尔边界框 (Bounding Box)", config.boxEnabled), config.roi);
+    auto* fov = section(left, "角度范围", config.fovEnabled, true);
+    range(fov, "水平 H-FOV (°)", config.horizontal, -180, 180);
+    range(fov, "垂直 V-FOV (°)", config.vertical, -90, 90);
+    auto* radial = section(left, "径向距离", config.radialEnabled, true);
+    range(radial, "距离 R (m)", config.radial, 0, 100000);
+    auto* bounds = section(right, "笛卡尔边界框", config.boxEnabled, true);
+    range(bounds, "X (m)", config.roi.x, -100000, 100000);
+    range(bounds, "Y (m)", config.roi.y, -100000, 100000);
+    range(bounds, "Z (m)", config.roi.z, -100000, 100000);
+    right->addStretch();
+
+    const int labelWidth = qMax(fov->itemAtPosition(0, 0)->sizeHint().width(),
+                                fov->itemAtPosition(1, 0)->sizeHint().width());
+    for (auto* grid : {fov, radial, bounds}) {
+        grid->setColumnMinimumWidth(0, labelWidth);
+        grid->setVerticalSpacing(6);
+    }
     return group;
+}
+
+void FilterDialog::buildFov(QVBoxLayout* column)
+{
+    auto note = [column](const QString& text) {
+        auto* label = new QLabel(text);
+        label->setWordWrap(true);
+        column->addWidget(label);
+    };
+    note("仅预览，不修改雷达参数。请在右侧「参数 → 其他配置」中配置雷达 FOV。");
+    column->addSpacing(6);
+    auto angleRange = [this](QGridLayout* grid, int row, const QString& label,
+                             int& start, int& stop, int minimum, int maximum) {
+        auto* from = new QSpinBox;
+        auto* to = new QSpinBox;
+        for (auto* spin : {from, to}) {
+            spin->setSuffix("°");
+            spin->setKeyboardTracking(false);
+            spin->setSingleStep(1);
+        }
+        grid->addWidget(new QLabel(label), row, 0);
+        grid->addWidget(from, row, 1);
+        grid->addWidget(new QLabel("～"), row, 2);
+        grid->addWidget(to, row, 3);
+        grid->setColumnStretch(1, 1);
+        grid->setColumnStretch(3, 1);
+        connect(from, QOverload<int>::of(&QSpinBox::valueChanged), this, [this, &start, to](int v) {
+            start = v;
+            to->setMinimum(v + 1);
+            refresh.start();
+        });
+        connect(to, QOverload<int>::of(&QSpinBox::valueChanged), this, [this, &stop, from](int v) {
+            stop = v;
+            from->setMaximum(v - 1);
+            refresh.start();
+        });
+        loadControls.push_back([=, &start, &stop] {
+            const QSignalBlocker blockFrom(from), blockTo(to);
+            from->setRange(minimum, stop - 1);
+            to->setRange(start + 1, maximum);
+            from->setValue(start);
+            to->setValue(stop);
+        });
+    };
+    for (int i = 0; i < 2; ++i) {
+        auto& region = config.fovRegions[i];
+        auto* grid = section(column, QString("FOV%1").arg(i), region.enabled);
+        angleRange(grid, 0, "水平", region.yawStart, region.yawStop, 0, 360);
+        angleRange(grid, 1, "垂直", region.pitchStart, region.pitchStop, -10, 60);
+        column->addSpacing(6);
+    }
+    note("同时启用时取并集。跨 0° 的水平范围需分两段设置，例如 270°～360° 和 0°～90°。");
+    column->addStretch();
 }
 
 void FilterDialog::buildGeometry(QVBoxLayout* column)
@@ -334,39 +406,45 @@ FilterDialog::FilterDialog(QScreen* targetScreen, Config& settings) : QDialog(nu
     auto* layout = new QVBoxLayout(content);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(8);
-    auto* pipeline = new QGroupBox("处理流水线");
-    auto* stages = new QHBoxLayout(pipeline);
-    stages->setContentsMargins(10, 6, 10, 6);
-    const QStringList names{"Tag 值滤波", "直通滤波", "统计滤波", "半径滤波", "体素滤波"};
+    auto* header = new QHBoxLayout;
+    auto* title = new QLabel("处理流水线");
+    title->setStyleSheet("font-weight: bold;");
+    header->addWidget(title);
+    header->addStretch();
+    header->addWidget(timing);
+    layout->addLayout(header);
+    auto* stages = new QHBoxLayout;
+    stages->setSpacing(4);
+    const QStringList names{"FOV 滤波", "Tag 值滤波", "直通滤波", "统计滤波", "半径滤波", "体素滤波"};
     for (int i = 0; i < names.size(); ++i) {
-        if (i) stages->addWidget(new QLabel(" → "));
-        auto* label = new QLabel(QString("%1. %2").arg(i + 1).arg(names[i]));
-        label->setStyleSheet("padding: 5px 9px; border-radius: 3px; border: 1px solid palette(mid);"
+        if (i) stages->addWidget(new QLabel("→"));
+        auto* label = new QLabel(names[i]);
+        label->setAlignment(Qt::AlignCenter);
+        label->setStyleSheet("padding: 4px; border-radius: 4px; border: 1px solid palette(mid);"
                              "background: palette(button); color: palette(button-text);");
-        stages->addWidget(label);
+        stages->addWidget(label, 1);
     }
-    stages->addStretch();
-    stages->addWidget(timing);
-    layout->addWidget(pipeline);
+    layout->addLayout(stages);
     layout->addWidget(buildRoi());
-    auto* columns = new QHBoxLayout;
-    columns->setSpacing(10);
-    auto column = [columns](const QString& title) {
-        auto* group = new QGroupBox(title);
-        auto* panel = new QVBoxLayout(group);
+    auto* tabs = new QTabWidget;
+    auto tab = [tabs](const QString& name) {
+        auto* page = new QWidget;
+        auto* panel = new QVBoxLayout(page);
         panel->setSpacing(5);
-        columns->addWidget(group, 1);
+        tabs->addTab(page, name);
         return panel;
     };
-    buildTags(column("Tag 值滤波"));
-    buildGeometry(column("空间与几何滤波"));
-    layout->addLayout(columns, 1);
+    buildFov(tab("FOV 滤波"));
+    buildTags(tab("Tag 值滤波"));
+    buildGeometry(tab("空间与几何滤波"));
+    layout->addWidget(tabs, 1);
     scroll->setWidget(content);
     root->addWidget(scroll, 1);
 
     auto* footer = new QHBoxLayout;
     auto* highlight = new QCheckBox("高亮显示噪点");
-    auto* remove = new QCheckBox("移除噪点（仅影响显示，原始数据仍会输出）");
+    auto* remove = new QCheckBox("移除噪点（仅影响显示）");
+    remove->setToolTip("只从视图中移除噪点，原始数据仍会输出。");
     swatch->setFixedSize(26, 26);
     swatch->setToolTip("选择噪点高亮颜色");
     connect(swatch, &QPushButton::clicked, this, [this] {
@@ -392,7 +470,6 @@ FilterDialog::FilterDialog(QScreen* targetScreen, Config& settings) : QDialog(nu
         remove->setChecked(config.removeNoisePoints);
         swatch->setEnabled(config.showNoisePoints);
     });
-    footer->addWidget(new QLabel("噪点处理与输出设置"));
     footer->addWidget(highlight);
     footer->addWidget(swatch);
     footer->addSpacing(12);
@@ -401,13 +478,33 @@ FilterDialog::FilterDialog(QScreen* targetScreen, Config& settings) : QDialog(nu
     auto* reset = new QPushButton("重置参数");
     auto* closeButton = new QPushButton("关闭");
     connect(reset, &QPushButton::clicked, this, [this] {
-        QMessageBox confirm(QMessageBox::Question, "重置滤波参数",
-                            "确定要恢复所有滤波参数的默认值并清空 Tag 滤噪列表吗？",
-                            QMessageBox::Reset | QMessageBox::Cancel, this);
-        confirm.button(QMessageBox::Reset)->setText("重置");
-        confirm.button(QMessageBox::Cancel)->setText("取消");
-        confirm.setDefaultButton(QMessageBox::Cancel);
-        if (confirm.exec() != QMessageBox::Reset) return;
+        QDialog confirm(this);
+        confirm.setWindowTitle("重置滤波参数");
+        auto* body = new QVBoxLayout(&confirm);
+        body->setContentsMargins(20, 18, 20, 16);
+        auto* question = new QLabel("确定要重置所有滤波参数吗？");
+        auto questionFont = question->font();
+        questionFont.setBold(true);
+        questionFont.setPointSizeF(questionFont.pointSizeF() + 1);
+        question->setFont(questionFont);
+        body->addWidget(question);
+        body->addWidget(new QLabel("所有滤波参数将恢复默认值，Tag 滤噪列表将清空。"));
+        body->addSpacing(12);
+        auto* buttons = new QHBoxLayout;
+        buttons->addStretch();
+        auto* cancel = new QPushButton("取消");
+        auto* accept = new QPushButton("重置");
+        for (auto* button : {cancel, accept}) {
+            button->setMinimumSize(82, 29);
+            buttons->addWidget(button);
+        }
+        body->addLayout(buttons);
+        cancel->setDefault(true);
+        cancel->setFocus();
+        connect(cancel, &QPushButton::clicked, &confirm, &QDialog::reject);
+        connect(accept, &QPushButton::clicked, &confirm, &QDialog::accept);
+        body->setSizeConstraint(QLayout::SetFixedSize);
+        if (confirm.exec() != QDialog::Accepted) return;
         config = Config{};
         load();
         refresh.start();
@@ -423,9 +520,17 @@ FilterDialog::FilterDialog(QScreen* targetScreen, Config& settings) : QDialog(nu
     resetTiming();
     refresh.stop();
     const QRect available = targetScreen->availableGeometry();
-    const QSize desired = content->sizeHint().expandedTo(QSize(1190, 555)) + QSize(32, 70);
-    resize(desired.boundedTo(available.size() - QSize(36, 70)));
-    move(available.center() - rect().center());
+    const auto margins = root->contentsMargins();
+    const int w = qMax(580, content->minimumSizeHint().width() + margins.left() + margins.right() +
+                       scroll->verticalScrollBar()->sizeHint().width());
+    const int dialogWidth = qMin(w, available.width() - 36);
+    // QTabWidget sizes to its tallest page. Leave extra room for wrapped Tag entries.
+    const int contentHeight = qMax(content->sizeHint().height(),
+                                   content->heightForWidth(dialogWidth - margins.left() - margins.right()));
+    const int preferredHeight = contentHeight + 4 * fontMetrics().lineSpacing() +
+                                margins.top() + margins.bottom() + root->spacing() + footer->sizeHint().height();
+    resize(dialogWidth, qMin(preferredHeight, available.height() - 56));
+    move(available.left() + 18, available.top() + (available.height() - height() - 32) / 2);
 }
 
 } // namespace

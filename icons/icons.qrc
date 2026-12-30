@@ -1,6 +1,12 @@
 <RCC>
   <qresource prefix="/icons">
     <file>measure.svg</file>
+    <file>select_rect.svg</file>
+    <file>select_polygon.svg</file>
+    <file>select_lasso.svg</file>
+    <file>measure_distance.svg</file>
+    <file>measure_angle.svg</file>
+    <file>measure_point.svg</file>
     <file>select_box.svg</file>
     <file>cross_section.svg</file>
     <file>reset_view.svg</file>

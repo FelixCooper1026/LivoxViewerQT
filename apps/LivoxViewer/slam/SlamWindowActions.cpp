@@ -770,6 +770,7 @@ int LivoxViewerWindow::ensureSlamVisualizationTab(const QString& sourcePath)
     slamPointCloudView->setMeasurementModeEnabled(false);
     slamPointCloudView->setSelectionModeEnabled(pointCloudToolMode == PointCloudToolMode::Selection);
     connect(slamPointCloudView, &PointCloudView::lvx2FileDropped, this, &LivoxViewerWindow::onLvx2PlaybackFileDropped);
+    connect(slamPointCloudView, &PointCloudView::measurementUpdated, this, &LivoxViewerWindow::onMeasurementUpdated);
     connect(slamPointCloudView, &PointCloudView::selectionPointsReady, this, &LivoxViewerWindow::onSelectionPointsReady);
     connect(slamPointCloudView, &PointCloudView::crossSectionChanged, this, [this](int clippedPointCount, int sourcePointCount) {
         if (pointCloudToolMode == PointCloudToolMode::CrossSection && statusLabelBar) {

@@ -133,7 +133,7 @@ void LivoxViewerWindow::createHelpActions()
         addAboutInfoRow(infoLayout, 5, QStringLiteral("主要能力"),
             QStringLiteral("设备接入：发现设备、自动配置主机IP\n"
                            "点云查看：实时渲染、着色、投影、视角控制\n"
-                           "点云分析：测距、框选、点属性、点云裁切\n"
+                           "点云分析：测量、框选、点属性、点云裁切\n"
                            "参数配置：基础、网络、FOV、外参与状态参数\n"
                            "数据采集：点云录制、PCD/LAS 导出、IMU/LOG/Debug 采集\n"
                            "离线工具：LVX/LVX2/PCAP/ROSbag 回放、LVX2/PCD/LAS/TXT 点云格式转换\n"

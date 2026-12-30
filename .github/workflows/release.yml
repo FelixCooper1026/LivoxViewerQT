@@ -149,14 +149,20 @@ jobs:
         with:
           ref: ${{ needs.version.outputs.commit }}
       - uses: actions/setup-python@v5
+        id: angle_python
         env:
           AGENT_TOOLSDIRECTORY: /opt/livox/python-toolcache
         with:
           python-version: '3.12.10'
       - name: Install angle spacing worker build dependencies
-        run: python -m pip install -r tools/AngleSpacingTool/requirements-package-build.txt
+        env:
+          LIVOX_ANGLE_SPACING_PYTHON: ${{ steps.angle_python.outputs.python-path }}
+        run: |
+          "$LIVOX_ANGLE_SPACING_PYTHON" -m pip install -r tools/AngleSpacingTool/requirements-package-build.txt
       - name: Build DEB and AppImage from shared compilation
         shell: bash
+        env:
+          LIVOX_ANGLE_SPACING_PYTHON: ${{ steps.angle_python.outputs.python-path }}
         run: |
           export BUILD_DIR="$GITHUB_WORKSPACE/build/linux-package"
           bash scripts/create_deb.sh

@@ -945,33 +945,13 @@ QWidget* LivoxViewerWindow::createViewerToolbar(QWidget* parent)
 
     ToolbarGroup* toolsGroup = new ToolbarGroup("点云工具", viewerToolbar);
     toolsGroup->setCompactEnabled();
-    QAction* measureAction = new QAction(QIcon(":/icons/measure.svg"), "点云测距", this);
+    QAction* measureAction = new QAction(QIcon(":/icons/measure.svg"), "点云测量", this);
     ThemeIconUtils::setThemedSvgIcon(measureAction, QStringLiteral(":/icons/measure.svg"));
     pointCloudMeasureAction = measureAction;
     measureAction->setCheckable(true);
-    measureAction->setToolTip("点云测距");
+    measureAction->setToolTip("点云测量");
     connect(measureAction, &QAction::triggered, this, [this](bool enable) {
-        if (enable) {
-            if (pointCloudToolMode == PointCloudToolMode::CrossSection && pointCloudCrossSectionAction) {
-                pointCloudCrossSectionAction->trigger();
-            }
-            setPointCloudSelectionEnabled(false);
-        }
-        pointCloudToolMode = enable ? PointCloudToolMode::Measurement : PointCloudToolMode::None;
-        if (pointCloudView) {
-            pointCloudView->setMeasurementModeEnabled(enable);
-        }
-        syncPointCloudToolActions();
-        if (enable) {
-            pointCloudVisualizationBeforeMeasurement = pointCloudVisualizationEnabled;
-            onPointCloudVisualizationToggled(false);
-            statusLabelBar->setText("测距模式：按住Ctrl+左键选择第一点");
-            logMessage("进入测距模式，已暂停点云播放");
-        } else {
-            onPointCloudVisualizationToggled(pointCloudVisualizationBeforeMeasurement);
-            updateStatus();
-            logMessage("退出测距模式，恢复点云播放");
-        }
+        setPointCloudTool(enable ? PointCloudToolMode::Measurement : PointCloudToolMode::None);
     });
     toolsGroup->addPrimaryWidget(createIconButton(measureAction, toolsGroup, toolbarIconSize));
     toolsGroup->moreMenu()->addAction(measureAction);
@@ -982,25 +962,7 @@ QWidget* LivoxViewerWindow::createViewerToolbar(QWidget* parent)
     selectionAction->setCheckable(true);
     selectionAction->setToolTip("点云框选");
     connect(selectionAction, &QAction::triggered, this, [this](bool enable) {
-        if (enable) {
-            if (pointCloudToolMode == PointCloudToolMode::Measurement) {
-                pointCloudToolMode = PointCloudToolMode::None;
-                if (pointCloudView) {
-                    pointCloudView->setMeasurementModeEnabled(false);
-                }
-                onPointCloudVisualizationToggled(pointCloudVisualizationBeforeMeasurement);
-            }
-            if (pointCloudToolMode == PointCloudToolMode::CrossSection && pointCloudCrossSectionAction) {
-                pointCloudCrossSectionAction->trigger();
-            }
-        }
-        setPointCloudSelectionEnabled(enable);
-        if (!enable) {
-            updateStatus();
-        } else {
-            statusLabelBar->setText("点云框选模式：按住Ctrl+左键拖动选择区域");
-        }
-        syncPointCloudToolActions();
+        setPointCloudTool(enable ? PointCloudToolMode::Selection : PointCloudToolMode::None);
     });
     toolsGroup->addPrimaryWidget(createIconButton(selectionAction, toolsGroup, toolbarIconSize));
     toolsGroup->moreMenu()->addAction(selectionAction);
@@ -1036,16 +998,7 @@ QWidget* LivoxViewerWindow::createViewerToolbar(QWidget* parent)
         }
 
         if (enable) {
-            if (pointCloudToolMode == PointCloudToolMode::Measurement) {
-                pointCloudToolMode = PointCloudToolMode::None;
-                if (pointCloudView) {
-                    pointCloudView->setMeasurementModeEnabled(false);
-                }
-                onPointCloudVisualizationToggled(pointCloudVisualizationBeforeMeasurement);
-            }
-            setPointCloudSelectionEnabled(false);
-            syncPointCloudToolActions();
-
+            setPointCloudTool(PointCloudToolMode::None);
             measureAction->setEnabled(false);
             selectionAction->setEnabled(false);
             pointCloudVisualizationBeforeCrossSection = pointCloudVisualizationEnabled;

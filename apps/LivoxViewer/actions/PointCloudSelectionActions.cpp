@@ -1,4 +1,5 @@
 #include "LivoxViewerWindow.h"
+#include "widgets/SelectionThicknessPanel.h"
 
 #include <QAbstractTableModel>
 #include <QHeaderView>
@@ -267,22 +268,9 @@ SelectionTableBuildResult buildSelectionTableRows(QVector<PointCloudPoint>&& poi
 
 } // namespace
 
-void LivoxViewerWindow::onMeasurementUpdated()
-{
-    if (!pointCloudView) return;
-    if (pointCloudView->hasMeasureP1() && !pointCloudView->hasMeasureP2()) {
-        statusLabelBar->setText("测距：已选择第一点，按住Ctrl+左键选择第二点");
-    } else if (pointCloudView->hasMeasureP1() && pointCloudView->hasMeasureP2()) {
-        double d = pointCloudView->getMeasureDistance();
-        statusLabelBar->setText(QString("测距结果：%1 m").arg(d, 0, 'f', 3));
-        logMessage(QString("测距完成：%1 m").arg(d, 0, 'f', 3));
-    } else {
-        statusLabelBar->setText("测距模式：按住Ctrl+左键选择第一点");
-    }
-}
-
 void LivoxViewerWindow::clearSelectionTableAndSummary()
 {
+    thicknessPanel->clearSelection();
     QTableView* table = attrTable ? attrTable : selectionTable;
     if (SelectionPointTableModel* model = ensureSelectionModel(table)) {
         model->clear();
@@ -293,75 +281,9 @@ void LivoxViewerWindow::clearSelectionTableAndSummary()
     }
 }
 
-void LivoxViewerWindow::setPointCloudSelectionEnabled(bool enabled)
-{
-    enabled = enabled && pointCloudView;
-    const bool wasEnabled = pointCloudToolMode == PointCloudToolMode::Selection;
-
-    if (enabled && !wasEnabled) {
-        selectionRestoreRightPanelVisible = (paramsDock && paramsDock->isVisible()) ||
-                                            (attrDock && attrDock->isVisible());
-        selectionRestoreParamsDockVisible = selectionRestoreRightPanelVisible
-            ? paramsDock->isVisible()
-            : restoreRightParamsDock;
-        selectionRestoreAttrDockVisible = selectionRestoreRightPanelVisible
-            ? attrDock->isVisible()
-            : restoreRightAttrDock;
-        selectionRestoreActiveRightDock = activeRightDock;
-        selectionRightDockStateSaved = true;
-    }
-
-    ++selectionTableGeneration;
-    pointCloudToolMode = enabled ? PointCloudToolMode::Selection : PointCloudToolMode::None;
-    forEachPointCloudView([enabled](PointCloudView* view) {
-        view->setSelectionModeEnabled(enabled);
-    });
-
-    if (enabled) {
-        if (attrDock) {
-            attrDock->show();
-            attrDock->raise();
-            activeRightDock = attrDock;
-        }
-        updateSelectionTableAndLog();
-        return;
-    }
-
-    clearSelectionTableAndSummary();
-    if (!wasEnabled || !selectionRightDockStateSaved) {
-        return;
-    }
-
-    const bool rightPanelStillVisible = paramsDock->isVisible() || attrDock->isVisible();
-    const bool restorePanelNow = selectionRestoreRightPanelVisible && rightPanelStillVisible;
-    restoreRightParamsDock = selectionRestoreParamsDockVisible;
-    restoreRightAttrDock = selectionRestoreAttrDockVisible;
-    paramsDock->setVisible(restorePanelNow && selectionRestoreParamsDockVisible);
-    attrDock->setVisible(restorePanelNow && selectionRestoreAttrDockVisible);
-    if (!restorePanelNow) {
-        activeRightDock = selectionRestoreActiveRightDock;
-    } else if (selectionRestoreActiveRightDock == attrDock && selectionRestoreAttrDockVisible) {
-        attrDock->raise();
-        activeRightDock = attrDock;
-    } else if (selectionRestoreActiveRightDock == paramsDock && selectionRestoreParamsDockVisible) {
-        paramsDock->raise();
-        activeRightDock = paramsDock;
-    } else if (selectionRestoreParamsDockVisible) {
-        paramsDock->raise();
-        activeRightDock = paramsDock;
-    } else if (selectionRestoreAttrDockVisible) {
-        attrDock->raise();
-        activeRightDock = attrDock;
-    } else {
-        activeRightDock = nullptr;
-    }
-    selectionRightDockStateSaved = false;
-    selectionRestoreRightPanelVisible = false;
-    selectionRestoreActiveRightDock.clear();
-}
-
 void LivoxViewerWindow::updateSelectionTableAndLog()
 {
+    thicknessPanel->clearSelection();
     QTableView* table = attrTable ? attrTable : selectionTable;
     SelectionPointTableModel* model = ensureSelectionModel(table);
     if (!model || !pointCloudView) {
@@ -401,6 +323,12 @@ void LivoxViewerWindow::onSelectionPointsReady(QVector<PointCloudPoint> points, 
 
     const QPointer<PointCloudView> selectionSource(sourceView ? sourceView : pointCloudView);
     const quint64 generation = ++selectionTableGeneration;
+    const bool projected = pointCloudView == realtimePointCloudView && (planarProjectionEnabled || projectionDepthEnabled);
+    if (!pointCloudView->hasSelectionAabb() || projected) {
+        thicknessPanel->clearSelection(projected);
+    } else {
+        thicknessPanel->setPoints(points);
+    }
     if (points.isEmpty()) {
         lastSelectionCount = -1;
         if (selectionSummaryLabel) {

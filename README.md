@@ -119,7 +119,11 @@ cmake --build $buildDir --config Release --target LivoxViewerQT SlamReplayTool -
 
 Linux 构建：
 
-`LivoxViewerQT` 在配置时检查 Python 环境中的 NumPy、SciPy 和 Matplotlib。若依赖不满足要求，首次构建会在构建目录下创建 `angle-spacing-venv` 并通过 pip 下载依赖，无需修改系统 Python。使用 Ubuntu 或 Debian 自带的 Python 时，可先运行 `sudo apt install python3-venv`。离线构建请提前准备满足 [分析依赖](tools/AngleSpacingTool/requirements.txt) 的环境，并在配置 CMake 时传入 `-DPython3_EXECUTABLE=/绝对路径/bin/python`。deb 和 AppImage 已内置分析程序。
+`LivoxViewerQT` 在配置时检查 Python 环境中的 NumPy、SciPy 和 Matplotlib。若依赖不满足要求，首次构建会在构建目录下创建 `angle-spacing-venv` 并通过 pip 下载依赖，无需修改系统 Python。
+
+Ubuntu 或 Debian 上若缺少 `venv` 或 `ensurepip`，主程序仍可编译，但角度分辨率分析暂不可用。请安装与 CMake 所选 Python 版本匹配的包，例如 Python 3.8 使用 `sudo apt install python3.8-venv`，然后按原参数重跑 `bash scripts/compile.sh` 或重新配置并构建。无需清空构建目录。
+
+离线构建请提前准备满足 [分析依赖](tools/AngleSpacingTool/requirements.txt) 的环境，并在配置 CMake 时传入 `-DPython3_EXECUTABLE=/绝对路径/bin/python`。deb 和 AppImage 已内置分析程序。
 
 ```bash
 bash scripts/setup_third_party.sh

@@ -21,6 +21,8 @@
 #include <QOpenGLVertexArrayObject>
 #include <QOpenGLWidget>
 #include <QPoint>
+#include <QPolygon>
+#include <QLineF>
 #include <QQuaternion>
 #include <QRect>
 #include <QTimer>
@@ -55,11 +57,25 @@ class PointCloudView : public QOpenGLWidget, protected QOpenGLFunctions_3_3_Core
 public:
     using EdlConfig = PointCloudEdlConfig;
 
+    enum class SelectionShape { Rectangle, Polygon, Lasso };
+    enum class MeasureTool { Distance, Angle, Point };
+
+    struct Measurement {
+        MeasureTool tool = MeasureTool::Distance;
+        QVector<PointCloudPoint> points;
+        int required() const { return tool == MeasureTool::Distance ? 2 : tool == MeasureTool::Angle ? 3 : 1; }
+        bool complete() const { return points.size() == required(); }
+        QVector3D position(int index) const;
+        double angleDegrees() const;
+        QString resultText() const;
+    };
+
     struct SelectionRegion {
         bool valid = false;
         QMatrix4x4 mvp;
-        QMatrix4x4 modelView;
         QRect rect;
+        // Bucket polygon edges by scanline so each projected point tests only nearby edges.
+        QVector<QVector<QLineF>> edges;
         int viewportW = 0;
         int viewportH = 0;
     };
@@ -142,6 +158,7 @@ public:
     QRect currentSelectionRect() const { return m_selectionRect(); }
     QVector<PointCloudPoint> currentPoints() const;
     void setSelectionModeEnabled(bool enabled);
+    void setSelectionShape(SelectionShape shape);
     bool isSelectionModeEnabled() const { return m_selectionModeEnabled; }
     void requestSelectionUpdate();
     QVector<PointCloudPoint> pointsInRect(const QRect& rect, int maxPoints = 5000);
@@ -168,13 +185,10 @@ public:
     bool hasSelectionAabb() const { return m_selectionLocked; }
     QPair<QVector3D,QVector3D> selectionAabb() const { return { m_aabbMin, m_aabbMax }; }
 
-    void setMeasurementModeEnabled(bool enabled) { m_measureMode = enabled; if (!enabled) { m_haveP1=false; m_haveP2=false; update(); } }
+    void setMeasurementModeEnabled(bool enabled);
     bool isMeasurementModeEnabled() const { return m_measureMode; }
-    bool hasMeasureP1() const { return m_haveP1; }
-    bool hasMeasureP2() const { return m_haveP2; }
-    QVector3D getMeasureP1() const { return m_p1; }
-    QVector3D getMeasureP2() const { return m_p2; }
-    double getMeasureDistance() const { return m_haveP1 && m_haveP2 ? (m_p2 - m_p1).length() : 0.0; }
+    void setMeasureTool(MeasureTool tool);
+    const Measurement& measurement() const { return m_measurement; }
 
     void setTopDownView();
     void setViewPreset(ViewPreset preset);
@@ -189,6 +203,7 @@ protected:
     void initializeGL() override;
     void paintGL() override;
     void resizeGL(int w, int h) override;
+    void keyPressEvent(QKeyEvent* event) override;
     void mousePressEvent(QMouseEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
     void mouseReleaseEvent(QMouseEvent *event) override;
@@ -203,6 +218,7 @@ protected:
 signals:
     void lvx2FileDropped(const QString& filePath);
     void crossSectionChanged(int clippedPointCount, int sourcePointCount);
+    void measurementUpdated();
     void selectionPointsReady(QVector<PointCloudPoint> points, int zeroPointCount);
 
 private:
@@ -224,7 +240,7 @@ private:
     void uploadSlamRenderOverlayIfNeeded();
     void destroySlamRenderOverlay();
     QVector3D mapToArcball(const QPoint& p) const;
-    bool pickNearestPoint(const QPoint& pos, QVector3D& outWorld, QPoint& outScreen, int pixelRadius = 10);
+    bool pickNearestPoint(const QPoint& pos, PointCloudPoint& picked, int pixelRadius = 10);
     void uploadPointCloudPoints(QVector<PointCloudPoint>&& points);
     void uploadPointCloudSegment(PointCloudSegment& segment);
     void drawPointCloudSegments(bool edlActive);
@@ -241,7 +257,9 @@ private:
     void startCrossSectionSegmentClipJob(quint64 segmentId, const QVector<PointCloudPoint>& points);
     void clearSegmentSelectionBuffers(PointCloudSegment& segment);
     void clearSelectionCaches();
-    void updateSelectionRegionFromRect(const QRect& rect);
+    void clearSelectionRegion();
+    void finishSelection();
+    void updateSelectionRegion(const QRect& rect);
     void startSelectionJob();
     void startSelectionSegmentJob(quint64 segmentId, const QVector<PointCloudPoint>& points);
     void requestSelectionPublish();
@@ -491,10 +509,15 @@ private:
     QColor m_backgroundTopColor = QColor(26, 26, 26);
     QColor m_backgroundBottomColor = QColor(26, 26, 26);
 
+    SelectionShape m_selectionShape = SelectionShape::Rectangle;
+    QPolygon m_outline;
     bool m_selecting = false;
     QPoint m_selStart;
     QPoint m_selEnd;
-    QRect m_selectionRect() const { return QRect(m_selStart, m_selEnd).normalized(); }
+    QRect m_selectionRect() const {
+        return m_selectionShape == SelectionShape::Rectangle
+            ? QRect(m_selStart, m_selEnd).normalized() : m_outline.boundingRect();
+    }
     bool m_selectionModeEnabled = false;
 
     PointCloudCrossSection::State m_crossSectionState;
@@ -502,21 +525,8 @@ private:
     bool m_selectionLocked = false;
     QVector3D m_aabbMin;
     QVector3D m_aabbMax;
-    QMatrix4x4 m_selModelView;
-    QMatrix4x4 m_selProjection;
-    QRect m_selRectLogical;
-    int m_selViewportW = 0;
-    int m_selViewportH = 0;
-    float m_selViewZMin = 0.0f;
-    float m_selViewZMax = 0.0f;
-
     bool m_measureMode = false;
-    bool m_haveP1 = false;
-    bool m_haveP2 = false;
-    QVector3D m_p1;
-    QVector3D m_p2;
-    QPoint m_p1Screen;
-    QPoint m_p2Screen;
+    Measurement m_measurement;
 };
 
 #endif // POINTCLOUD_POINTCLOUDVIEW_H

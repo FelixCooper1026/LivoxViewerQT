@@ -1044,6 +1044,7 @@ void LivoxViewerWindow::updateLvx2PlaybackUi()
     }
 
     playbackState.bar->setVisible(playbackState.active || playbackState.loading);
+    if (playbackState.bar->isHidden()) updatePointCloudToolBarGeometry();
     updatePlaybackBarGeometry();
     if (!playbackState.active && !playbackState.loading) {
         return;
@@ -1118,6 +1119,7 @@ void LivoxViewerWindow::updatePlaybackBarGeometry()
         return;
     }
 
+    if (!visualizationWorkspace->isAncestorOf(pointCloudView)) return;
     if (playbackState.bar->parentWidget() != visualizationWorkspace) {
         playbackState.bar->setParent(visualizationWorkspace);
     }
@@ -1131,6 +1133,7 @@ void LivoxViewerWindow::updatePlaybackBarGeometry()
                                    barWidth,
                                    barHeight);
     playbackState.bar->raise();
+    updatePointCloudToolBarGeometry();
 }
 
 void LivoxViewerWindow::updateSlamControlBarUi()
@@ -1141,6 +1144,7 @@ void LivoxViewerWindow::updateSlamControlBarUi()
 
     const bool visible = isSlamPointCloudTab(activeVisualizationTabId) && slamPointCloudView != nullptr;
     slamControlBar->setVisible(visible);
+    if (!visible) updatePointCloudToolBarGeometry();
     if (!visible) {
         return;
     }
@@ -1275,6 +1279,7 @@ void LivoxViewerWindow::updateSlamControlBarGeometry()
         return;
     }
 
+    if (!visualizationWorkspace->isAncestorOf(slamPointCloudView)) return;
     if (slamControlBar->parentWidget() != visualizationWorkspace) {
         slamControlBar->setParent(visualizationWorkspace);
     }
@@ -1288,6 +1293,7 @@ void LivoxViewerWindow::updateSlamControlBarGeometry()
                                 barWidth,
                                 barHeight);
     slamControlBar->raise();
+    updatePointCloudToolBarGeometry();
 }
 
 bool LivoxViewerWindow::eventFilter(QObject* watched, QEvent* event)
@@ -1360,6 +1366,7 @@ bool LivoxViewerWindow::eventFilter(QObject* watched, QEvent* event)
         QMetaObject::invokeMethod(this, [this]() {
             updatePlaybackBarGeometry();
             updateSlamControlBarGeometry();
+            updatePointCloudToolBarGeometry();
         }, Qt::QueuedConnection);
     }
 

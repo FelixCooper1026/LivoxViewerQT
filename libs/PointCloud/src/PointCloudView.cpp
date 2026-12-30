@@ -7,6 +7,7 @@
 #include <limits>
 #include <utility>
 #include <QMouseEvent>
+#include <QKeyEvent>
 #include <QLineF>
 #include <QPainter>
 #include <QPen>
@@ -473,8 +474,16 @@ bool containsSelectionPoint(const PointCloudPoint& point, const PointCloudView::
     if (!projectVisiblePointToScreen(hp, region.mvp, region.viewportW, region.viewportH, projected)) {
         return false;
     }
-    return projected.x >= region.rect.left() && projected.x <= region.rect.right() &&
-           projected.y >= region.rect.top() && projected.y <= region.rect.bottom();
+    const bool inBounds = projected.x >= region.rect.left() && projected.x <= region.rect.right() &&
+                          projected.y >= region.rect.top() && projected.y <= region.rect.bottom();
+    if (!inBounds) return false;
+    if (region.edges.isEmpty()) return true;
+    bool inside = false;
+    for (const auto& edge : region.edges.at(int(projected.y) - region.rect.top())) {
+        const double crossing = edge.x1() + (projected.y - edge.y1()) * edge.dx() / edge.dy();
+        if (projected.x < crossing) inside = !inside;
+    }
+    return inside;
 }
 
 QVector<PointCloudPoint> selectPointsInRegion(const QVector<PointCloudPoint>& points,
@@ -635,14 +644,14 @@ void PointCloudView::clearSlamRenderOverlay()
 }
 
 // 选点：在屏幕区域内找最近点（优先屏幕距离，其次视空间深度）
-bool PointCloudView::pickNearestPoint(const QPoint& pos, QVector3D& outWorld, QPoint& outScreen, int pixelRadius)
+bool PointCloudView::pickNearestPoint(const QPoint& pos, PointCloudPoint& picked, int pixelRadius)
 {
     QMatrix4x4 mvp = m_projection * m_modelView;
     float dpr = devicePixelRatioF();
     int effectiveRadius = std::max(pixelRadius, int(std::round((m_pointSize / std::max(1.0f, dpr)) * 1.8f)));
     float radiusSq = float(effectiveRadius * effectiveRadius);
     float bestDistSq = std::numeric_limits<float>::max();
-    float bestZ = std::numeric_limits<float>::max();
+    float bestZ = std::numeric_limits<float>::lowest();
     bool found = false;
     forEachDisplayedPoint([&](const PointCloudPoint& p) {
         QVector4D hp(p.x, p.y, p.z, 1.0f);
@@ -655,11 +664,10 @@ bool PointCloudView::pickNearestPoint(const QPoint& pos, QVector3D& outWorld, QP
         float distSq = dx*dx + dy*dy;
         if (distSq <= radiusSq) {
             float vz = (m_modelView * hp).z();
-            if (distSq < bestDistSq || (std::abs(distSq - bestDistSq) < 1e-3f && vz < bestZ)) {
+            if (distSq < bestDistSq || (std::abs(distSq - bestDistSq) < 1e-3f && vz > bestZ)) {
                 bestDistSq = distSq;
                 bestZ = vz;
-                outWorld = QVector3D(p.x, p.y, p.z);
-                outScreen = QPoint(int(std::round(projected.x)), int(std::round(projected.y)));
+                picked = p;
                 found = true;
             }
         }
@@ -668,17 +676,59 @@ bool PointCloudView::pickNearestPoint(const QPoint& pos, QVector3D& outWorld, QP
     return found;
 }
 
+QVector3D PointCloudView::Measurement::position(int index) const
+{
+    const auto& p = points.at(index);
+    return QVector3D(p.x, p.y, p.z);
+}
+
+double PointCloudView::Measurement::angleDegrees() const
+{
+    const auto ba = position(0) - position(1);
+    const auto bc = position(2) - position(1);
+    return qRadiansToDegrees(std::atan2(double(QVector3D::crossProduct(ba, bc).length()),
+                                       double(QVector3D::dotProduct(ba, bc))));
+}
+
+QString PointCloudView::Measurement::resultText() const
+{
+    if (!complete()) return QStringLiteral("—");
+    if (tool == MeasureTool::Angle) return QString::number(angleDegrees(), 'f', 2) + "°";
+    const double length = tool == MeasureTool::Point ? position(0).length() : (position(1) - position(0)).length();
+    return QString::number(length, 'f', 3) + " m";
+}
+
+void PointCloudView::setMeasurementModeEnabled(bool enabled)
+{
+    m_measureMode = enabled;
+    if (!enabled) {
+        m_measurement.points.clear();
+        update();
+    }
+}
+
+void PointCloudView::setMeasureTool(MeasureTool tool)
+{
+    if (tool == m_measurement.tool) return;
+    m_measurement.tool = tool;
+    m_measurement.points.clear();
+    update();
+}
+
 void PointCloudView::mouseDoubleClickEvent(QMouseEvent *event)
 {
+    if (m_selecting && m_selectionShape == SelectionShape::Polygon) {
+        if (event->button() == Qt::LeftButton) finishSelection();
+        return;
+    }
+    if ((m_selectionModeEnabled || m_measureMode) && (event->modifiers() & Qt::ControlModifier)) return;
     if (m_projectionMode == ProjectionMode::SlamPoseFollow && m_slamFollowPoseValid) {
         return;
     }
     if (event->button() == Qt::LeftButton) {
-        QVector3D pickedWorld;
-        QPoint pickedScreen;
-        
-        // 调用你现有的拾取函数
-        if (pickNearestPoint(event->pos(), pickedWorld, pickedScreen)) {
+        PointCloudPoint picked;
+        if (pickNearestPoint(event->pos(), picked)) {
+            const QVector3D pickedWorld(picked.x, picked.y, picked.z);
             if (m_projectionMode == ProjectionMode::ObserverPerspective) {
                 const QVector3D toPoint = pickedWorld - m_viewerPosition;
                 const float pickedDistance = toPoint.length();
@@ -754,7 +804,7 @@ void PointCloudView::setupShaders()
 
         // 框选专用的 Uniform (来自 m_selectionLocked == true 时)
         uniform int uPersistEnabled;
-        uniform mat4 uSelMVP;       // C++端传来的 m_selProjection * m_selModelView
+        uniform mat4 uSelMVP;
         uniform vec4 uPersistRect;  // x0, y0, x1, y1
         uniform vec2 uViewport;     // 宽度, 高度
 
@@ -2012,7 +2062,7 @@ void PointCloudView::paintGL()
     m_program->setUniformValue("uDepthRange", QVector2D(0,0));
 
     // 拖拽时的屏幕框高亮
-    if (m_selectionModeEnabled && m_selecting) {
+    if (m_selectionModeEnabled && m_selecting && m_selectionShape == SelectionShape::Rectangle) {
         QRect sel = m_selectionRect();
         if (!sel.isEmpty()) {
             float dpr = devicePixelRatioF();
@@ -2456,57 +2506,41 @@ void PointCloudView::paintGL()
         }
     }
 
-    // 2D 覆盖层：绘制测距点、连线与距离
-    if (m_measureMode && (m_haveP1 || m_haveP2)) {
+    if (m_measureMode && !m_measurement.points.isEmpty()) {
+        const auto& m = m_measurement;
+        const auto mvp = m_projection * m_modelView;
         QPainter painter(this);
-        painter.setRenderHint(QPainter::Antialiasing, true);
-        painter.setPen(QPen(QColor(255,0,0), 2));
-        const QMatrix4x4 mvp = m_projection * m_modelView;
-        auto drawPoint = [&](const QPointF& s) {
-            painter.setBrush(QColor(255,0,0));
-            painter.drawEllipse(s, 4, 4);
+        painter.setRenderHint(QPainter::Antialiasing);
+        const QColor accent("#ffb84c");
+        auto label = [&](const QPointF& origin, const QString& text, bool below = false) {
+            const auto fm = painter.fontMetrics();
+            QRectF box(origin + QPointF(8, below ? 6 : -fm.height() - 8), QSizeF(fm.horizontalAdvance(text) + 12, fm.height() + 4));
+            box.moveLeft(qBound(2.0, box.left(), width() - box.width() - 2));
+            box.moveTop(qBound(2.0, box.top(), height() - box.height() - 2));
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(QColor(18, 25, 36, 215));
+            painter.drawRoundedRect(box, 4, 4);
+            painter.setPen(Qt::white);
+            painter.drawText(box, Qt::AlignCenter, text);
         };
-        auto projectToScreen = [&](const QVector3D& w, QPointF& screen) -> bool {
-            QVector4D hp(w, 1.0f);
-            ProjectedScreenPoint projected;
-            if (!projectVisiblePointToScreen(hp, m_projection * m_modelView, width(), height(), projected)) {
-                return false;
-            }
-            screen = QPointF(projected.x, projected.y);
-            return true;
-        };
-        QPointF p1s;
-        QPointF p2s;
-        const bool p1Visible = m_haveP1 && projectToScreen(m_p1, p1s);
-        const bool p2Visible = m_haveP2 && projectToScreen(m_p2, p2s);
-        if (p1Visible) drawPoint(p1s);
-        if (p2Visible) drawPoint(p2s);
-        if (m_haveP1 && m_haveP2) {
-            QPointF lineA;
-            QPointF lineB;
-            if (projectClippedSegmentToScreen(m_p1, m_p2, mvp, width(), height(), lineA, lineB)) {
-                painter.drawLine(lineA, lineB);
-                const QPointF mid = (lineA + lineB) * 0.5;
-                const QString label = QString::number((m_p2 - m_p1).length(), 'f', 3) + " m";
-                const QFontMetrics fm(painter.font());
-                QRectF labelRect(mid + QPointF(8.0, -8.0 - fm.ascent()),
-                                 QSizeF(fm.horizontalAdvance(label) + 8, fm.height() + 4));
-                const QRectF bounds = rect().adjusted(4, 4, -4, -4);
-                if (labelRect.right() > bounds.right()) {
-                    labelRect.moveRight(bounds.right());
-                }
-                if (labelRect.left() < bounds.left()) {
-                    labelRect.moveLeft(bounds.left());
-                }
-                if (labelRect.bottom() > bounds.bottom()) {
-                    labelRect.moveBottom(bounds.bottom());
-                }
-                if (labelRect.top() < bounds.top()) {
-                    labelRect.moveTop(bounds.top());
-                }
-                painter.setPen(QPen(QColor(255,0,0)));
-                painter.drawText(labelRect, Qt::AlignCenter, label);
-            }
+        for (int i = 1; i < m.points.size(); ++i) {
+            QPointF a, b;
+            if (!projectClippedSegmentToScreen(m.position(i - 1), m.position(i), mvp, width(), height(), a, b)) continue;
+            painter.setPen(QPen(accent, 2));
+            painter.drawLine(a, b);
+            if (m.tool == MeasureTool::Distance) label((a + b) * 0.5, m.resultText());
+        }
+        for (int i = 0; i < m.points.size(); ++i) {
+            ProjectedScreenPoint screen;
+            if (!projectVisiblePointToScreen(QVector4D(m.position(i), 1), mvp, width(), height(), screen)) continue;
+            const QPointF center(screen.x, screen.y);
+            painter.setBrush(accent);
+            painter.setPen(QPen(QColor("#252b34"), 1.5));
+            painter.drawEllipse(center, 5, 5);
+            QString name(QChar('A' + i));
+            if (m.tool == MeasureTool::Angle && i == 1 && m.complete()) name += "  " + m.resultText();
+            if (m.tool == MeasureTool::Point) name = "P  " + m.resultText();
+            label(center, name, m.tool == MeasureTool::Distance || (m.tool == MeasureTool::Angle && i != 1));
         }
     }
 
@@ -2647,20 +2681,23 @@ void PointCloudView::paintGL()
          }
      }
 
-    // 屏幕框矩形（仅拖拽过程显示）
     if (m_selecting) {
         QPainter painter(this);
-        painter.setRenderHint(QPainter::Antialiasing, true);
-        QRect r = m_selectionRect();
-        QColor fill(0, 120, 215, 40);
-        QColor border(0, 120, 215, 200);
-        painter.fillRect(r, fill);
-        QPen pen(border);
-        pen.setWidth(1);
-        painter.setPen(pen);
-        painter.drawRect(r.adjusted(0,0,-1,-1));
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setBrush(QColor(47, 140, 255, 40));
+        painter.setPen(QPen(QColor("#50adff"), 1.5));
+        if (m_selectionShape == SelectionShape::Rectangle) {
+            painter.drawRect(m_selectionRect().adjusted(0, 0, -1, -1));
+        } else {
+            QPolygon preview = m_outline;
+            preview << m_selEnd;
+            painter.drawPolygon(preview, Qt::OddEvenFill);
+            if (m_selectionShape == SelectionShape::Polygon) {
+                painter.setBrush(QColor("#50adff"));
+                for (const auto& vertex : m_outline) painter.drawEllipse(vertex, 3, 3);
+            }
+        }
     }
-
 }
 
 void PointCloudView::setEdlConfig(const EdlConfig& config)
@@ -2756,36 +2793,36 @@ void PointCloudView::mousePressEvent(QMouseEvent *event)
         return;
     }
 
-    // 测距：按住Ctrl+左键依次选择P1与P2
-    if (m_measureMode && event->button() == Qt::LeftButton && (event->modifiers() & Qt::ControlModifier)) {
-        QVector3D w; QPoint s;
-        if (pickNearestPoint(event->pos(), w, s)) {
-            if (!m_haveP1) {
-                m_p1 = w; m_p1Screen = s; m_haveP1 = true; m_haveP2 = false;
-            } else if (m_haveP1 && !m_haveP2) {
-                m_p2 = w; m_p2Screen = s; m_haveP2 = true;
-            } else { // m_haveP1 && m_haveP2 -> 重新开始新一轮测距
-                m_p1 = w; m_p1Screen = s; m_haveP1 = true; m_haveP2 = false;
-            }
-            QWidget* wdt = window();
-            if (wdt) QMetaObject::invokeMethod(wdt, "onMeasurementUpdated", Qt::QueuedConnection);
+    const bool pick = event->button() == Qt::LeftButton && (event->modifiers() & Qt::ControlModifier);
+    if (m_measureMode && pick) {
+        m_mousePressed = false;
+        PointCloudPoint point;
+        if (pickNearestPoint(event->pos(), point)) {
+            auto& m = m_measurement;
+            if (m.complete()) m.points.clear();
+            if (m.tool == MeasureTool::Angle && !m.points.isEmpty() &&
+                m.position(m.points.size() - 1) == QVector3D(point.x, point.y, point.z)) return;
+            m.points.append(point);
+            emit measurementUpdated();
             update();
-            return;
         }
+        return;
     }
 
-    if (m_selectionModeEnabled && event->button() == Qt::LeftButton && (event->modifiers() & Qt::ControlModifier)) {
-        // 开启新的框选
-        m_selectionLocked = false;
-        m_selectionRegion = SelectionRegion();
-        ++m_selectionGeneration;
-        {
-            QMutexLocker locker(&m_pointsMutex);
-            clearSelectionCaches();
+    if (m_selectionModeEnabled && (pick || m_selecting)) {
+        if (!m_selecting) {
+            clearSelectionRegion();
+            m_selecting = true;
+            m_selStart = event->pos();
+            setMouseTracking(true);
         }
-        emit selectionPointsReady({}, 0);
-        m_selecting = true;
-        m_selStart = m_selEnd = event->pos();
+        if (m_selectionShape == SelectionShape::Polygon && event->button() == Qt::RightButton) {
+            finishSelection();
+            return;
+        }
+        m_selEnd = event->pos();
+        if (m_selectionShape != SelectionShape::Rectangle && event->button() == Qt::LeftButton)
+            m_outline << m_selEnd;
         update();
         return;
     }
@@ -2804,6 +2841,15 @@ void PointCloudView::mousePressEvent(QMouseEvent *event)
 
 void PointCloudView::mouseMoveEvent(QMouseEvent *event)
 {
+    if (m_selecting) {
+        m_selEnd = event->pos();
+        if (m_selectionShape == SelectionShape::Rectangle)
+            updateSelectionRegion(m_selectionRect());
+        else if (m_selectionShape == SelectionShape::Lasso && (m_selEnd - m_outline.last()).manhattanLength() >= 2)
+            m_outline << m_selEnd;
+        update();
+        return;
+    }
     if (!m_mousePressed) {
         if (m_crossSectionState.enabled) {
             const bool changed = PointCloudCrossSection::updateHover(m_crossSectionState, crossSectionCamera(), event->pos());
@@ -2828,14 +2874,6 @@ void PointCloudView::mouseMoveEvent(QMouseEvent *event)
         return;
     }
 
-    // 移除拖动更新第二点的逻辑，改为仅在Ctrl+点击时更新
-
-    if (m_selectionModeEnabled && m_selecting && m_activeButton == Qt::LeftButton && (event->modifiers() & Qt::ControlModifier)) {
-        m_selEnd = event->pos();
-        updateSelectionRegionFromRect(m_selectionRect());
-        update();
-        return;
-    }
     if (m_projectionMode == ProjectionMode::SlamPoseFollow) {
         if (m_activeButton == Qt::LeftButton && !(event->modifiers() & Qt::ControlModifier)) {
             m_slamFollowYawDeg = std::remainder(
@@ -2902,10 +2940,10 @@ void PointCloudView::mouseReleaseEvent(QMouseEvent *event)
         return;
     }
 
-    if (m_selectionModeEnabled && m_selecting && m_activeButton == Qt::LeftButton) {
-        m_selecting = false;
-        updateSelectionRegionFromRect(m_selectionRect());
-        update();
+    if (m_selecting && event->button() == Qt::LeftButton && m_selectionShape != SelectionShape::Polygon) {
+        m_selEnd = event->pos();
+        if (m_selectionShape == SelectionShape::Lasso) m_outline << m_selEnd;
+        finishSelection();
     }
     m_mousePressed = false;
     m_activeButton = Qt::NoButton;
@@ -2925,6 +2963,7 @@ void PointCloudView::leaveEvent(QEvent *event)
 
 void PointCloudView::wheelEvent(QWheelEvent *event)
 {
+    if (m_selecting) return;
     const float maxDistance = maximumCameraDistance();
     if (m_projectionMode == ProjectionMode::SlamPoseFollow) {
         const float factor = std::clamp(1.0f - event->angleDelta().y() * 0.001f, 0.1f, 10.0f);
@@ -3878,28 +3917,35 @@ void PointCloudView::updateCrossSectionPointCloud()
     requestCrossSectionClip(true);
 }
 
-void PointCloudView::updateSelectionRegionFromRect(const QRect& rect)
+void PointCloudView::finishSelection()
 {
-    if (rect.isEmpty()) {
-        m_selectionLocked = false;
-        m_selectionRegion = SelectionRegion();
-        requestSelectionUpdate();
-        return;
-    }
+    m_selecting = false;
+    setMouseTracking(false);
+    if (m_selectionShape == SelectionShape::Rectangle || m_outline.size() >= 3)
+        updateSelectionRegion(m_selectionRect());
+    update();
+}
 
-    m_selModelView = m_modelView;
-    m_selProjection = m_projection;
-    m_selViewportW = width();
-    m_selViewportH = height();
-    m_selRectLogical = rect;
-    m_selViewZMin = -std::numeric_limits<float>::max();
-    m_selViewZMax = std::numeric_limits<float>::max();
-    m_selectionRegion.valid = true;
-    m_selectionRegion.mvp = m_selProjection * m_selModelView;
-    m_selectionRegion.modelView = m_selModelView;
-    m_selectionRegion.rect = rect;
-    m_selectionRegion.viewportW = m_selViewportW;
-    m_selectionRegion.viewportH = m_selViewportH;
+void PointCloudView::updateSelectionRegion(const QRect& rect)
+{
+    auto& region = m_selectionRegion;
+    region.rect = rect.intersected(this->rect());
+    if (region.rect.isEmpty()) return;
+    region.valid = true;
+    region.mvp = m_projection * m_modelView;
+    region.viewportW = width();
+    region.viewportH = height();
+    if (m_selectionShape != SelectionShape::Rectangle) {
+        region.edges.resize(region.rect.height());
+        QPoint previous = m_outline.last();
+        for (const auto& vertex : m_outline) {
+            const int first = std::max(region.rect.top(), std::min(previous.y(), vertex.y()));
+            const int end = std::min(region.rect.bottom() + 1, std::max(previous.y(), vertex.y()));
+            for (int y = first; y < end; ++y)
+                region.edges[y - region.rect.top()].append(QLineF(previous, vertex));
+            previous = vertex;
+        }
+    }
     m_selectionLocked = true;
     requestSelectionUpdate();
 }
@@ -4253,11 +4299,12 @@ void PointCloudView::clearPointCloud()
 {
     uploadPointCloudPoints(QVector<PointCloudPoint>());
     m_crossSectionState = PointCloudCrossSection::State();
-    m_selectionLocked = false;
-    m_selectionRegion = SelectionRegion();
     ++m_crossSectionClipGeneration;
-    ++m_selectionGeneration;
-    emit selectionPointsReady({}, 0);
+    clearSelectionRegion();
+    if (!m_measurement.points.isEmpty()) {
+        m_measurement.points.clear();
+        emit measurementUpdated();
+    }
     printf("PointCloudView: cleared all points\n");
 }
 
@@ -4384,27 +4431,44 @@ void PointCloudView::setViewPreset(ViewPreset preset)
     update();
 }
 
+void PointCloudView::clearSelectionRegion()
+{
+    if (m_selecting) m_mousePressed = false;
+    m_selecting = false;
+    setMouseTracking(false);
+    m_outline.clear();
+    m_selStart = m_selEnd = QPoint();
+    m_selectionLocked = false;
+    m_selectionRegion = SelectionRegion();
+    requestSelectionUpdate();
+}
+
+void PointCloudView::setSelectionShape(SelectionShape shape)
+{
+    if (m_selectionShape == shape) return;
+    m_selectionShape = shape;
+    clearSelectionRegion();
+}
+
 void PointCloudView::setSelectionModeEnabled(bool enabled)
 {
     m_selectionModeEnabled = enabled;
-    if (!enabled) {
-        m_selecting = false;
-        m_selStart = QPoint();
-        m_selEnd = QPoint();
-        m_selectionLocked = false;
-        m_selRectLogical = QRect();
-        m_selViewportW = 0;
-        m_selViewportH = 0;
-        m_selViewZMin = 0.0f;
-        m_selViewZMax = 0.0f;
-        m_selectionRegion = SelectionRegion();
-        ++m_selectionGeneration;
-        {
-            QMutexLocker locker(&m_pointsMutex);
-            clearSelectionCaches();
-        }
-        emit selectionPointsReady({}, 0);
+    if (!enabled) clearSelectionRegion();
+}
+
+void PointCloudView::keyPressEvent(QKeyEvent* event)
+{
+    if (event->key() == Qt::Key_Escape && m_selectionModeEnabled) {
+        clearSelectionRegion();
+    } else if (event->key() == Qt::Key_Escape && m_measureMode) {
+        m_measurement.points.clear();
+        emit measurementUpdated();
         update();
+    } else if (m_selecting && m_selectionShape == SelectionShape::Polygon &&
+               (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter)) {
+        finishSelection();
+    } else {
+        QOpenGLWidget::keyPressEvent(event);
     }
 }
 
@@ -4656,18 +4720,9 @@ QVector<PointCloudPoint> PointCloudView::pointsInPersistSelection(int maxPoints)
 {
     QVector<PointCloudPoint> result;
     if (!m_selectionLocked) return result;
-    QMatrix4x4 mvp = m_selProjection * m_selModelView;
     result.reserve(std::min(maxPoints, 4096));
     forEachDisplayedPoint([&](const PointCloudPoint& p) {
-        QVector4D hp(p.x, p.y, p.z, 1.0f);
-        ProjectedScreenPoint projected;
-        if (!projectVisiblePointToScreen(hp, mvp, m_selViewportW, m_selViewportH, projected)) {
-            return true;
-        }
-        float vz = (m_selModelView * hp).z();
-        if (projected.x >= m_selRectLogical.left() && projected.x <= m_selRectLogical.right() &&
-            projected.y >= m_selRectLogical.top() && projected.y <= m_selRectLogical.bottom() &&
-            vz >= m_selViewZMin && vz <= m_selViewZMax) {
+        if (containsSelectionPoint(p, m_selectionRegion)) {
             result.push_back(p);
             if (result.size() >= maxPoints) {
                 return false;

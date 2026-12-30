@@ -49,8 +49,11 @@ as the CLI and are written to a new subdirectory per analysis.
 In a development build the Viewer stages the native reader and Python scripts.
 On Linux, CMake checks the selected Python 3.8+ interpreter for NumPy, SciPy
 and Matplotlib. If needed, the build creates `angle-spacing-venv` in the build
-directory and installs wheels from `requirements.txt`. Install `python3-venv`
-on Debian/Ubuntu for this step. To reuse an existing environment, configure
+directory and installs wheels from `requirements.txt`. If `venv` or `ensurepip`
+is missing, CMake warns and skips this step so the Viewer can still build.
+On Debian/Ubuntu, install the matching package (e.g. `sudo apt install python3.8-venv`
+for Python 3.8) and rerun `scripts/compile.sh` or reconfigure and build.
+To reuse an existing environment, configure
 with `-DPython3_EXECUTABLE=/absolute/path/to/bin/python`. The Viewer uses
 the configured interpreter even when launched outside the build shell.
 On Windows, install the dependencies in the Python environment on PATH.

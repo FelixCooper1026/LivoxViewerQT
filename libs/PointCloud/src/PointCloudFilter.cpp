@@ -12,7 +12,31 @@ namespace PointCloudFilter {
 namespace {
 
 using Position = std::array<float, 3>;
-enum PointState : uint8_t { Kept, Noise, Downsampled };
+enum PointState : uint8_t { Kept, Noise, Removed };
+
+// Project onto the sector bisector so wide sectors and the 0°/360° boundary
+// use the same test, without computing angles for each return.
+struct FovSector {
+    double axisX, axisY, cosHalfWidth, minSlope, maxSlope;
+
+    explicit FovSector(const FovRegion& region)
+    {
+        constexpr double rad = 3.14159265358979323846 / 180.0;
+        const double center = (region.yawStart + region.yawStop) * 0.5 * rad;
+        axisX = std::cos(center);
+        axisY = std::sin(center);
+        cosHalfWidth = std::cos((region.yawStop - region.yawStart) * 0.5 * rad);
+        minSlope = std::tan(region.pitchStart * rad);
+        maxSlope = std::tan(region.pitchStop * rad);
+    }
+
+    bool contains(const PointCloudPoint& p, double horizontal) const
+    {
+        const double tolerance = horizontal * std::numeric_limits<float>::epsilon();
+        return p.z >= horizontal * minSlope - tolerance && p.z <= horizontal * maxSlope + tolerance &&
+               p.x * axisX + p.y * axisY >= horizontal * cosHalfWidth - tolerance;
+    }
+};
 
 float squaredDistance(const Position& a, const Position& b)
 {
@@ -230,11 +254,11 @@ void downsample(const std::vector<Sample>& samples, const Position& size, std::v
         for (int a = 0; a < 3; ++a) center[a] = voxel.sum[a] / voxel.count;
         const float d2 = squaredDistance(p.xyz, center);
         if (d2 < voxel.best || (d2 == voxel.best && p.index < voxel.index)) {
-            if (voxel.index >= 0) state[voxel.index] = Downsampled;
+            if (voxel.index >= 0) state[voxel.index] = Removed;
             voxel.best = d2;
             voxel.index = p.index;
         } else {
-            state[p.index] = Downsampled;
+            state[p.index] = Removed;
         }
     }
 }
@@ -247,6 +271,10 @@ QVector<PointCloudPoint> apply(QVector<PointCloudPoint> points, const Config& c)
 
     std::array<bool, 256> tags{};
     for (uint8_t tag : c.noiseTags) tags[tag] = true;
+    std::vector<FovSector> sectors;
+    for (const auto& region : c.fovRegions) {
+        if (region.enabled) sectors.emplace_back(region);
+    }
     const bool filterNoise = c.showNoisePoints || c.removeNoisePoints;
     const bool neighbors = filterNoise && (c.statisticalEnabled || c.radiusEnabled);
     const bool spatial = neighbors || c.voxelEnabled;
@@ -256,6 +284,14 @@ QVector<PointCloudPoint> apply(QVector<PointCloudPoint> points, const Config& c)
     for (int i = 0; i < points.size(); ++i) {
         const auto& p = points.at(i);
         if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z) || !inRoi(p, c)) continue;
+        if (!sectors.empty()) {
+            const double horizontal = std::sqrt(double(p.x) * p.x + double(p.y) * p.y);
+            if (std::none_of(sectors.begin(), sectors.end(),
+                             [&](const FovSector& sector) { return sector.contains(p, horizontal); })) {
+                state[i] = Removed;
+                continue;
+            }
+        }
         if (filterNoise && (tags[p.tag] || (c.passEnabled && c.pass.contains(p) != c.keepInside))) {
             state[i] = Noise;
         } else if (spatial) {
@@ -269,7 +305,7 @@ QVector<PointCloudPoint> apply(QVector<PointCloudPoint> points, const Config& c)
     const float red = c.noiseColor.redF(), green = c.noiseColor.greenF(), blue = c.noiseColor.blueF();
     int count = 0;
     for (int i = 0; i < points.size(); ++i) {
-        if (state[i] == Downsampled || (state[i] == Noise && c.removeNoisePoints)) continue;
+        if (state[i] == Removed || (state[i] == Noise && c.removeNoisePoints)) continue;
         data[i].highlightedNoise = state[i] == Noise && c.showNoisePoints;
         if (data[i].highlightedNoise) {
             data[i].r = red;

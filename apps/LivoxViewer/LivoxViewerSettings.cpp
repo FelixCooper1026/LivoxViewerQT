@@ -794,6 +794,7 @@ LivoxViewerWindow::LivoxViewerWindow(QWidget *parent)
     }
     if (attrDock) {
         attrDock->hide();
+        measurementDock->hide();
     }
     if (slamStatusDock && !slamUiBridge) {
         slamStatusDock->hide();
@@ -811,7 +812,7 @@ LivoxViewerWindow::LivoxViewerWindow(QWidget *parent)
                     text == QStringLiteral("文件信息")) {
                     isDeviceDockTabs = true;
                 } else if (text == QStringLiteral("参数") ||
-                           text == QStringLiteral("点属性")) {
+                           text == QStringLiteral("点属性") || text == QStringLiteral("测量")) {
                     isParameterDockTabs = true;
                 } else if (text == QStringLiteral("日志") ||
                            text == QStringLiteral("SLAM状态")) {
@@ -888,6 +889,7 @@ LivoxViewerWindow::~LivoxViewerWindow()
     }
     if (attrDock) {
         attrDock->hide();
+        measurementDock->hide();
     }
     settings.setValue("layout/version", kDockStateVersion);
     settings.setValue("geometry", saveGeometry());

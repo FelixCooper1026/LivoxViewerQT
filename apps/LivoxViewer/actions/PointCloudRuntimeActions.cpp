@@ -4,6 +4,7 @@
 #include "PointCloudColorizer.h"
 #include "PointCloudDecoder.h"
 #include "PointCloudFilter.h"
+#include "widgets/SelectionThicknessPanel.h"
 
 #include <algorithm>
 
@@ -42,6 +43,9 @@ void LivoxViewerWindow::resetRealtimePointCloudWindow()
 
 void LivoxViewerWindow::invalidateRealtimePointCloudProjection()
 {
+    if (pointCloudView == realtimePointCloudView && pointCloudToolMode == PointCloudToolMode::Selection) {
+        thicknessPanel->clearSelection(planarProjectionEnabled || projectionDepthEnabled);
+    }
     // The queue also feeds recording. Skip earlier packets for display only.
     realtimeProjectionSequence = nextPendingPointCloudSequence - 1;
     realtimePointCloudNeedsReset = true;
