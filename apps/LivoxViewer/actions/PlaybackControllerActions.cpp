@@ -849,6 +849,14 @@ void LivoxViewerWindow::showLvx2PlaybackFrame(int playbackFrameIndex)
     }
 
     playbackState.frame = playbackFrameIndex;
+    // Updating the Qt overlay also recomposites the OpenGL view. Keep the
+    // playback clock and cloud at full cadence while flying.
+    auto& refresh = playbackState.flightBarRefresh;
+    if (playbackState.playing && pointCloudView &&
+        pointCloudView->projectionMode() == PointCloudView::ProjectionMode::Flight) {
+        if (refresh.isValid() && refresh.elapsed() < 180) return;
+        refresh.start();
+    }
     updateLvx2PlaybackUi();
 }
 

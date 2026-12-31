@@ -15,7 +15,7 @@
 #include <QRectF>
 #include <QLinearGradient>
 #include <QMatrix3x3>
-#include <QCoreApplication>
+#include <QApplication>
 #include <QOpenGLFunctions>
 #include <QOpenGLContext>
 #include <QVarLengthArray>
@@ -531,6 +531,12 @@ PointCloudView::PointCloudView(QWidget *parent)
     , m_gridVisible(true)
 {
     setFocusPolicy(Qt::StrongFocus);
+    m_flightTimer.setTimerType(Qt::PreciseTimer);
+    m_flightTimer.setInterval(10); // Allow scheduling headroom for 90 FPS.
+    connect(&m_flightTimer, &QTimer::timeout, this, [this] { update(); });
+    m_flightSpeedHint.setSingleShot(true);
+    m_flightSpeedHint.setInterval(1500);
+    connect(&m_flightSpeedHint, &QTimer::timeout, this, [this] { update(); });
     setAcceptDrops(true);
     // 默认视角：X 向上、Y 向左、Z 向外（斜45°视角看向Z轴）
     m_orientation = QQuaternion::fromAxisAndAngle(QVector3D(1, 0, 0), -60.0f)
@@ -682,18 +688,22 @@ QVector3D PointCloudView::Measurement::position(int index) const
     return QVector3D(p.x, p.y, p.z);
 }
 
-double PointCloudView::Measurement::angleDegrees() const
+QString PointCloudView::Measurement::angleText(int vertex) const
 {
-    const auto ba = position(0) - position(1);
-    const auto bc = position(2) - position(1);
-    return qRadiansToDegrees(std::atan2(double(QVector3D::crossProduct(ba, bc).length()),
-                                       double(QVector3D::dotProduct(ba, bc))));
+    if (!complete()) return QStringLiteral("—");
+    const auto center = position(vertex);
+    const auto u = position((vertex + 1) % 3) - center;
+    const auto v = position((vertex + 2) % 3) - center;
+    const double radians = std::atan2(double(QVector3D::crossProduct(u, v).length()),
+                                      double(QVector3D::dotProduct(u, v)));
+    return QString::number(qRadiansToDegrees(radians), 'f', 2) + "°";
 }
 
 QString PointCloudView::Measurement::resultText() const
 {
     if (!complete()) return QStringLiteral("—");
-    if (tool == MeasureTool::Angle) return QString::number(angleDegrees(), 'f', 2) + "°";
+    if (tool == MeasureTool::Angle)
+        return QString("∠A %1　∠B %2　∠C %3").arg(angleText(0), angleText(1), angleText(2));
     const double length = tool == MeasureTool::Point ? position(0).length() : (position(1) - position(0)).length();
     return QString::number(length, 'f', 3) + " m";
 }
@@ -701,7 +711,9 @@ QString PointCloudView::Measurement::resultText() const
 void PointCloudView::setMeasurementModeEnabled(bool enabled)
 {
     m_measureMode = enabled;
+    setCursor(enabled ? Qt::CrossCursor : Qt::ArrowCursor);
     if (!enabled) {
+        m_measureClickPending = false;
         m_measurement.points.clear();
         update();
     }
@@ -710,6 +722,7 @@ void PointCloudView::setMeasurementModeEnabled(bool enabled)
 void PointCloudView::setMeasureTool(MeasureTool tool)
 {
     if (tool == m_measurement.tool) return;
+    m_measureClickPending = false;
     m_measurement.tool = tool;
     m_measurement.points.clear();
     update();
@@ -721,7 +734,7 @@ void PointCloudView::mouseDoubleClickEvent(QMouseEvent *event)
         if (event->button() == Qt::LeftButton) finishSelection();
         return;
     }
-    if ((m_selectionModeEnabled || m_measureMode) && (event->modifiers() & Qt::ControlModifier)) return;
+    if (m_measureMode || (m_selectionModeEnabled && (event->modifiers() & Qt::ControlModifier))) return;
     if (m_projectionMode == ProjectionMode::SlamPoseFollow && m_slamFollowPoseValid) {
         return;
     }
@@ -729,7 +742,7 @@ void PointCloudView::mouseDoubleClickEvent(QMouseEvent *event)
         PointCloudPoint picked;
         if (pickNearestPoint(event->pos(), picked)) {
             const QVector3D pickedWorld(picked.x, picked.y, picked.z);
-            if (m_projectionMode == ProjectionMode::ObserverPerspective) {
+            if (m_projectionMode == ProjectionMode::Flight) {
                 const QVector3D toPoint = pickedWorld - m_viewerPosition;
                 const float pickedDistance = toPoint.length();
                 if (pickedDistance > 1e-3f) {
@@ -1539,7 +1552,7 @@ void PointCloudView::setGridConfig(const GridConfig& config)
     m_gridZoomDistance = -1.0f;
     const float oldDistance = m_distance;
     m_distance = std::clamp(m_distance, 0.1f, maximumCameraDistance());
-    if (m_projectionMode == ProjectionMode::ObserverPerspective) {
+    if (m_projectionMode == ProjectionMode::Flight) {
         m_viewerPosition += cameraForward() * (oldDistance - m_distance);
     }
     m_slamFollowDistanceM = std::clamp(m_slamFollowDistanceM,
@@ -1880,6 +1893,85 @@ void PointCloudView::syncOrbitTargetFromViewer()
     m_target = m_viewerPosition + cameraForward() * m_distance;
 }
 
+void PointCloudView::turnFlightCamera(const QPoint& delta)
+{
+    // Derive heading from the current view so presets and vertical views stay usable.
+    const auto forward = cameraForward();
+    const float horizontal = std::hypot(forward.x(), forward.y());
+    const float heading = horizontal > 1e-5f ? std::atan2(forward.y(), forward.x())
+                                             : std::atan2(cameraRight().x(), -cameraRight().y());
+    constexpr float degreesPerPixel = 0.2f;
+    const float yaw = qRadiansToDegrees(heading) - delta.x() * degreesPerPixel;
+    const float pitch = std::clamp(qRadiansToDegrees(std::atan2(forward.z(), horizontal))
+                                   - delta.y() * degreesPerPixel, -89.9f, 89.9f);
+    m_orientation = QQuaternion::fromAxisAndAngle(1, 0, 0, -90.0f - pitch)
+                  * QQuaternion::fromAxisAndAngle(0, 0, 1, 90.0f - yaw);
+    syncOrbitTargetFromViewer();
+    update();
+}
+
+void PointCloudView::advanceFlight()
+{
+    const float seconds = float(m_flightClock.nsecsElapsed()) * 1e-9f;
+    m_flightClock.restart();
+    const auto axis = [this](int positive, int negative) {
+        return float(m_flightKeys.contains(positive) - m_flightKeys.contains(negative));
+    };
+    const QVector3D up(0, 0, 1);
+    const auto forward = cameraForward();
+    auto right = QVector3D::crossProduct(forward, up);
+    if (right.lengthSquared() < 1e-10f) right = cameraRight();
+    const auto direction = forward * axis(Qt::Key_W, Qt::Key_S)
+                         + right.normalized() * axis(Qt::Key_D, Qt::Key_A)
+                         + up * axis(Qt::Key_Q, Qt::Key_E);
+    m_viewerPosition += direction.normalized() * (flightSpeed() * seconds);
+    syncOrbitTargetFromViewer();
+}
+
+bool PointCloudView::handleFlightKey(QKeyEvent* event, bool pressed)
+{
+    if (m_projectionMode != ProjectionMode::Flight || m_selecting || m_crossSectionState.dragging) return false;
+    const int key = event->key();
+    if (key != Qt::Key_W && key != Qt::Key_A && key != Qt::Key_S && key != Qt::Key_D &&
+        key != Qt::Key_Q && key != Qt::Key_E && key != Qt::Key_Shift) return false;
+    if (pressed && (event->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))) return false;
+    if (event->isAutoRepeat()) return true;
+    if (m_flightTimer.isActive()) advanceFlight();
+    if (key == Qt::Key_Shift) {
+        m_flightFast = pressed;
+        m_flightSpeedHint.start();
+        update();
+    } else if (pressed) {
+        m_flightFast = event->modifiers().testFlag(Qt::ShiftModifier);
+        m_flightKeys.insert(key);
+        if (!m_flightTimer.isActive()) {
+            m_flightClock.start();
+            m_flightTimer.start();
+        }
+    } else {
+        m_flightKeys.remove(key);
+        if (m_flightKeys.isEmpty()) {
+            m_flightTimer.stop();
+            update();
+        }
+    }
+    return true;
+}
+
+void PointCloudView::stopFlight()
+{
+    m_flightTimer.stop();
+    m_flightSpeedHint.stop();
+    m_flightKeys.clear();
+    m_flightFast = false;
+}
+
+void PointCloudView::focusOutEvent(QFocusEvent* event)
+{
+    stopFlight();
+    QOpenGLWidget::focusOutEvent(event);
+}
+
 void PointCloudView::advanceSlamFollowSmoothing()
 {
     if (m_projectionMode != ProjectionMode::SlamPoseFollow || !m_slamFollowPoseValid) {
@@ -1972,6 +2064,9 @@ void PointCloudView::paintGL()
     syncPendingPointCloudBuffers();
     m_program->bind();
     
+    // Playback and mouse events can also request a frame between timer ticks.
+    if (m_flightTimer.isActive()) advanceFlight();
+
     // 1. 设置基础变换矩阵 (目标中心轨道相机模型)
     m_modelView.setToIdentity();
 
@@ -1984,7 +2079,7 @@ void PointCloudView::paintGL()
 
     // 动作 1：首先，把我们要观察的“目标点”移动到世界坐标系的原点 (Translation)
     m_modelView.translate(-m_target);
-    if (m_projectionMode == ProjectionMode::ObserverPerspective) {
+    if (m_projectionMode == ProjectionMode::Flight) {
         m_modelView.setToIdentity();
         m_modelView = m_modelView * rot;
         m_modelView.translate(-m_viewerPosition);
@@ -2047,7 +2142,6 @@ void PointCloudView::paintGL()
     // ==========================================
     // 2. 绘制基础图元：网格 (注：坐标轴被移到了后面作为 Overlay 绘制)
     // ==========================================
-    m_program->setUniformValue("uSelectionEnabled", 0);
     m_program->setUniformValue("uPersistEnabled", 0);
     setPrimitiveState(false, false);
 
@@ -2061,28 +2155,12 @@ void PointCloudView::paintGL()
     m_program->setUniformValue("uViewport", QVector2D(0,0));
     m_program->setUniformValue("uDepthRange", QVector2D(0,0));
 
-    // 拖拽时的屏幕框高亮
-    if (m_selectionModeEnabled && m_selecting && m_selectionShape == SelectionShape::Rectangle) {
-        QRect sel = m_selectionRect();
-        if (!sel.isEmpty()) {
-            float dpr = devicePixelRatioF();
-            float x0 = float(qMin(sel.left(), sel.right())) * dpr;
-            float x1 = float(qMax(sel.left(), sel.right())) * dpr;
-            float y_top = float(qMin(sel.top(), sel.bottom())) * dpr;
-            float y_bottom = float(qMax(sel.top(), sel.bottom())) * dpr;
-            float y0 = float(height()) * dpr - y_bottom;
-            float y1 = float(height()) * dpr - y_top;
-            m_program->setUniformValue("uSelectionEnabled", 1);
-            m_program->setUniformValue("uSelRect", QVector4D(x0, y0, x1, y1));
-        }
-    } else {
-        m_program->setUniformValue("uSelectionEnabled", 0);
-    }
-    
     // 4. 绘制点云
     setPrimitiveState(true, true);
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    if (m_pointOpacity < 1.0f) {
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    }
     if (!m_points.isEmpty()) {
         m_vao.bind();
         glDrawArrays(GL_POINTS, 0, m_points.size());
@@ -2115,7 +2193,6 @@ void PointCloudView::paintGL()
     m_program->setUniformValue("uPointOpacity", 1.0f);
 
     if (m_selectionLocked) {
-        m_program->setUniformValue("uSelectionEnabled", 0);
         m_program->setUniformValue("uPersistEnabled", 0);
         m_program->setUniformValue("uPointSize", m_pointSize + 1.0f);
         glDepthFunc(GL_LEQUAL);
@@ -2137,7 +2214,6 @@ void PointCloudView::paintGL()
     }
 
     uploadSlamRenderOverlayIfNeeded();
-    m_program->setUniformValue("uSelectionEnabled", 0);
     m_program->setUniformValue("uPersistEnabled", 0);
     m_program->setUniformValue("uModelLighting", 0);
     setPrimitiveState(true, true);
@@ -2213,7 +2289,6 @@ void PointCloudView::paintGL()
     if (m_stlModelVisible && !m_stlModelVertices.isEmpty()) {
         setPrimitiveState(false, false);
         m_program->setUniformValue("uPersistEnabled", 0);
-        m_program->setUniformValue("uSelectionEnabled", 0);
         m_program->setUniformValue("normalMatrix", m_modelView.normalMatrix());
         m_program->setUniformValue("uModelLighting", 1);
         glEnable(GL_DEPTH_TEST);
@@ -2246,7 +2321,6 @@ void PointCloudView::paintGL()
         m_program->setUniformValue("uPointSize", m_pointSize);
         m_program->setUniformValue("uModelLighting", 0);
         m_program->setUniformValue("uEdlPass", 0);
-        m_program->setUniformValue("uSelectionEnabled", 0);
         m_program->setUniformValue("uPersistEnabled", 0);
         setPrimitiveState(false, false);
     }
@@ -2300,7 +2374,6 @@ void PointCloudView::paintGL()
     // ==========================================
     // 临时关闭深度测试，确保坐标轴不会被网格或点云遮挡
     glDisable(GL_DEPTH_TEST);
-    m_program->setUniformValue("uSelectionEnabled", 0); 
     m_program->setUniformValue("uPersistEnabled", 0);
     setPrimitiveState(false, false);
 
@@ -2512,9 +2585,10 @@ void PointCloudView::paintGL()
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
         const QColor accent("#ffb84c");
-        auto label = [&](const QPointF& origin, const QString& text, bool below = false) {
+        auto label = [&](const QPointF& origin, const QString& text, bool below = false, bool left = false) {
             const auto fm = painter.fontMetrics();
             QRectF box(origin + QPointF(8, below ? 6 : -fm.height() - 8), QSizeF(fm.horizontalAdvance(text) + 12, fm.height() + 4));
+            if (left) box.moveRight(origin.x() - 8);
             box.moveLeft(qBound(2.0, box.left(), width() - box.width() - 2));
             box.moveTop(qBound(2.0, box.top(), height() - box.height() - 2));
             painter.setPen(Qt::NoPen);
@@ -2523,9 +2597,14 @@ void PointCloudView::paintGL()
             painter.setPen(Qt::white);
             painter.drawText(box, Qt::AlignCenter, text);
         };
-        for (int i = 1; i < m.points.size(); ++i) {
+        const bool triangle = m.tool == MeasureTool::Angle && m.complete();
+        ProjectedScreenPoint centroid;
+        const bool placeOutside = triangle && projectVisiblePointToScreen(
+            QVector4D((m.position(0) + m.position(1) + m.position(2)) / 3.0f, 1), mvp, width(), height(), centroid);
+        const int segments = triangle ? 3 : int(m.points.size()) - 1;
+        for (int i = 0; i < segments; ++i) {
             QPointF a, b;
-            if (!projectClippedSegmentToScreen(m.position(i - 1), m.position(i), mvp, width(), height(), a, b)) continue;
+            if (!projectClippedSegmentToScreen(m.position(i), m.position((i + 1) % 3), mvp, width(), height(), a, b)) continue;
             painter.setPen(QPen(accent, 2));
             painter.drawLine(a, b);
             if (m.tool == MeasureTool::Distance) label((a + b) * 0.5, m.resultText());
@@ -2538,10 +2617,26 @@ void PointCloudView::paintGL()
             painter.setPen(QPen(QColor("#252b34"), 1.5));
             painter.drawEllipse(center, 5, 5);
             QString name(QChar('A' + i));
-            if (m.tool == MeasureTool::Angle && i == 1 && m.complete()) name += "  " + m.resultText();
+            if (triangle) name += "  " + m.angleText(i);
             if (m.tool == MeasureTool::Point) name = "P  " + m.resultText();
-            label(center, name, m.tool == MeasureTool::Distance || (m.tool == MeasureTool::Angle && i != 1));
+            const bool below = placeOutside ? screen.y >= centroid.y : m.tool == MeasureTool::Distance;
+            label(center, name, below, placeOutside && screen.x < centroid.x);
         }
+    }
+
+    if (m_projectionMode == ProjectionMode::Flight && m_flightSpeedHint.isActive()) {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        const QString text = QString("飞行速度  %1 m/s%2").arg(flightSpeed(), 0, 'f', 2)
+            .arg(m_flightFast ? "  ·  Shift ×4" : "");
+        const auto fm = painter.fontMetrics();
+        QRect box(0, 0, fm.horizontalAdvance(text) + 28, fm.height() + 12);
+        box.moveCenter(QPoint(width() / 2, height() - 36));
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(QColor(18, 25, 36, 215));
+        painter.drawRoundedRect(box, 6, 6);
+        painter.setPen(Qt::white);
+        painter.drawText(box, Qt::AlignCenter, text);
     }
 
     // 右下角图例 (保持不变)
@@ -2772,11 +2867,28 @@ void PointCloudView::resizeGL(int w, int h)
 
 void PointCloudView::hideEvent(QHideEvent* event)
 {
+    stopFlight();
     if (m_edlRenderer && context()) {
         ScopedOpenGLContext current(this);
         m_edlRenderer->destroyFramebuffer();
     }
     QOpenGLWidget::hideEvent(event);
+}
+
+void PointCloudView::pickMeasurementPoint(const QPoint& pos)
+{
+    PointCloudPoint point;
+    if (!pickNearestPoint(pos, point)) return;
+    auto& m = m_measurement;
+    if (m.complete()) m.points.clear();
+    if (m.tool == MeasureTool::Angle) {
+        for (const auto& p : std::as_const(m.points)) {
+            if (p.x == point.x && p.y == point.y && p.z == point.z) return;
+        }
+    }
+    m.points.append(point);
+    emit measurementUpdated();
+    update();
 }
 
 void PointCloudView::mousePressEvent(QMouseEvent *event)
@@ -2788,29 +2900,19 @@ void PointCloudView::mousePressEvent(QMouseEvent *event)
     if (m_crossSectionState.enabled &&
         event->button() == Qt::LeftButton &&
         PointCloudCrossSection::beginDrag(m_crossSectionState, crossSectionCamera(), event->pos())) {
+        stopFlight();
         setCursor(Qt::ClosedHandCursor);
         update();
         return;
     }
 
-    const bool pick = event->button() == Qt::LeftButton && (event->modifiers() & Qt::ControlModifier);
-    if (m_measureMode && pick) {
-        m_mousePressed = false;
-        PointCloudPoint point;
-        if (pickNearestPoint(event->pos(), point)) {
-            auto& m = m_measurement;
-            if (m.complete()) m.points.clear();
-            if (m.tool == MeasureTool::Angle && !m.points.isEmpty() &&
-                m.position(m.points.size() - 1) == QVector3D(point.x, point.y, point.z)) return;
-            m.points.append(point);
-            emit measurementUpdated();
-            update();
-        }
-        return;
-    }
+    m_measureClickPending = m_measureMode && event->button() == Qt::LeftButton;
+    if (m_measureClickPending) return;
 
-    if (m_selectionModeEnabled && (pick || m_selecting)) {
+    const bool startSelection = event->button() == Qt::LeftButton && (event->modifiers() & Qt::ControlModifier);
+    if (m_selectionModeEnabled && (startSelection || m_selecting)) {
         if (!m_selecting) {
+            stopFlight();
             clearSelectionRegion();
             m_selecting = true;
             m_selStart = event->pos();
@@ -2843,9 +2945,7 @@ void PointCloudView::mouseMoveEvent(QMouseEvent *event)
 {
     if (m_selecting) {
         m_selEnd = event->pos();
-        if (m_selectionShape == SelectionShape::Rectangle)
-            updateSelectionRegion(m_selectionRect());
-        else if (m_selectionShape == SelectionShape::Lasso && (m_selEnd - m_outline.last()).manhattanLength() >= 2)
+        if (m_selectionShape == SelectionShape::Lasso && (m_selEnd - m_outline.last()).manhattanLength() >= 2)
             m_outline << m_selEnd;
         update();
         return;
@@ -2866,6 +2966,12 @@ void PointCloudView::mouseMoveEvent(QMouseEvent *event)
     }
     
     QPoint delta = event->pos() - m_lastMousePos;
+
+    if (m_measureClickPending) {
+        if (delta.manhattanLength() < QApplication::startDragDistance()) return;
+        m_measureClickPending = false;
+        setCursor(Qt::ClosedHandCursor);
+    }
 
     if (m_crossSectionState.dragging) {
         PointCloudCrossSection::updateDrag(m_crossSectionState, crossSectionCamera(), event->pos());
@@ -2889,6 +2995,11 @@ void PointCloudView::mouseMoveEvent(QMouseEvent *event)
         return;
     }
     if (m_activeButton == Qt::LeftButton) {
+        if (m_projectionMode == ProjectionMode::Flight) {
+            turnFlightCamera(delta);
+            m_lastMousePos = event->pos();
+            return;
+        }
         QVector3D va = mapToArcball(m_lastMousePos);
         QVector3D vb = mapToArcball(event->pos());
         QVector3D axis = QVector3D::crossProduct(va, vb);
@@ -2916,7 +3027,7 @@ void PointCloudView::mouseMoveEvent(QMouseEvent *event)
         // 更新观察中心或观察者相机位置
         const QVector3D cameraDelta = -cameraRight * (delta.x() * worldPerPixelX)
                                     + cameraUp * (delta.y() * worldPerPixelY);
-        if (m_projectionMode == ProjectionMode::ObserverPerspective) {
+        if (m_projectionMode == ProjectionMode::Flight) {
             m_viewerPosition += cameraDelta;
         } else {
             m_target += cameraDelta;
@@ -2929,7 +3040,11 @@ void PointCloudView::mouseMoveEvent(QMouseEvent *event)
 
 void PointCloudView::mouseReleaseEvent(QMouseEvent *event)
 {
-    Q_UNUSED(event);
+    if (m_measureClickPending && event->button() == Qt::LeftButton) {
+        m_measureClickPending = false;
+        if ((event->pos() - m_lastMousePos).manhattanLength() < QApplication::startDragDistance())
+            pickMeasurementPoint(m_lastMousePos);
+    }
     if (m_crossSectionState.dragging) {
         PointCloudCrossSection::endDrag(m_crossSectionState);
         requestCrossSectionClip(true);
@@ -2947,13 +3062,12 @@ void PointCloudView::mouseReleaseEvent(QMouseEvent *event)
     }
     m_mousePressed = false;
     m_activeButton = Qt::NoButton;
-    setCursor(Qt::ArrowCursor);
+    setCursor(m_measureMode ? Qt::CrossCursor : Qt::ArrowCursor);
 }
 
 void PointCloudView::leaveEvent(QEvent *event)
 {
-    Q_UNUSED(event);
-    setCursor(Qt::ArrowCursor);
+    if (!m_measureMode) setCursor(Qt::ArrowCursor);
     if (m_crossSectionState.hoverHandle != PointCloudCrossSection::HandleType::None) {
         m_crossSectionState.hoverHandle = PointCloudCrossSection::HandleType::None;
         update();
@@ -2964,6 +3078,15 @@ void PointCloudView::leaveEvent(QEvent *event)
 void PointCloudView::wheelEvent(QWheelEvent *event)
 {
     if (m_selecting) return;
+    if (m_projectionMode == ProjectionMode::Flight) {
+        if (m_flightTimer.isActive()) advanceFlight();
+        const float steps = event->angleDelta().y() / 120.0f;
+        m_flightSpeed = std::clamp(m_flightSpeed * std::pow(1.25f, steps), 0.1f, 100.0f);
+        m_flightSpeedHint.start();
+        event->accept();
+        update();
+        return;
+    }
     const float maxDistance = maximumCameraDistance();
     if (m_projectionMode == ProjectionMode::SlamPoseFollow) {
         const float factor = std::clamp(1.0f - event->angleDelta().y() * 0.001f, 0.1f, 10.0f);
@@ -2974,12 +3097,8 @@ void PointCloudView::wheelEvent(QWheelEvent *event)
         event->accept();
         return;
     }
-    const float oldDistance = m_distance;
     const float factor = 1.0f - event->angleDelta().y() * 0.001f; // 每格约 1.5% 的比例变化
     m_distance = std::clamp(m_distance * factor, 0.1f, maxDistance);
-    if (m_projectionMode == ProjectionMode::ObserverPerspective) {
-        m_viewerPosition += cameraForward() * (oldDistance - m_distance);
-    }
     update();
 }
 
@@ -3186,7 +3305,6 @@ void PointCloudView::drawPointCloudSegments(bool edlActive)
         }
         return result;
     };
-    if (m_pointOpacity == 1.f) glDisable(GL_BLEND);
     QVarLengthArray<GLint, 512> starts;
     QVarLengthArray<GLsizei, 512> counts;
     bool correcting = false, indexed = false;
@@ -3281,7 +3399,7 @@ void PointCloudView::syncPendingPointCloudBuffers()
     bool synced = true;
     {
         QMutexLocker locker(&m_pointsMutex);
-        if (!m_points.isEmpty() || m_vbo.isCreated()) {
+        if (!m_points.isEmpty() || m_pointCloudBufferCapacityBytes > 0) {
             int pointCount = m_points.size();
             synced = uploadPointCloudBuffer(this,
                                             m_program,
@@ -3329,7 +3447,7 @@ void PointCloudView::syncPendingPointCloudBuffers()
         }
     }
 
-    if (!m_selectedPoints.isEmpty() || m_selectionVbo.isCreated()) {
+    if (!m_selectedPoints.isEmpty() || m_selectionBufferCapacityBytes > 0) {
         QVector<PointCloudPoint> overlayPoints = m_selectedPoints;
         for (PointCloudPoint& point : overlayPoints) {
             point.r = 1.0f;
@@ -4345,9 +4463,11 @@ void PointCloudView::setProjectionMode(ProjectionMode mode)
     if (m_projectionMode == mode) {
         return;
     }
-    if (mode == ProjectionMode::ObserverPerspective) {
+    if (mode == ProjectionMode::Flight) {
         syncViewerPositionFromOrbit();
-    } else if (m_projectionMode == ProjectionMode::ObserverPerspective) {
+        m_flightSpeedHint.start();
+    } else if (m_projectionMode == ProjectionMode::Flight) {
+        stopFlight();
         syncOrbitTargetFromViewer();
     }
     m_projectionMode = mode;
@@ -4458,9 +4578,11 @@ void PointCloudView::setSelectionModeEnabled(bool enabled)
 
 void PointCloudView::keyPressEvent(QKeyEvent* event)
 {
+    if (handleFlightKey(event, true)) return;
     if (event->key() == Qt::Key_Escape && m_selectionModeEnabled) {
         clearSelectionRegion();
     } else if (event->key() == Qt::Key_Escape && m_measureMode) {
+        m_measureClickPending = false;
         m_measurement.points.clear();
         emit measurementUpdated();
         update();
@@ -4470,6 +4592,11 @@ void PointCloudView::keyPressEvent(QKeyEvent* event)
     } else {
         QOpenGLWidget::keyPressEvent(event);
     }
+}
+
+void PointCloudView::keyReleaseEvent(QKeyEvent* event)
+{
+    if (!handleFlightKey(event, false)) QOpenGLWidget::keyReleaseEvent(event);
 }
 
 void PointCloudView::setCrossSectionModeEnabled(bool enabled)

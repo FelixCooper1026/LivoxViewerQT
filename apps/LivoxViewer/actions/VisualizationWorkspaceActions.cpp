@@ -188,6 +188,8 @@ int LivoxViewerWindow::createOfflinePointCloudTab(const QString& filePath)
     view->setEdlConfig(pointCloudEdlConfig);
     view->setGridConfig(pointCloudGridConfig);
     view->setGridVisible(realtimePointCloudView->isGridVisible());
+    if (realtimePointCloudView->projectionMode() == PointCloudView::ProjectionMode::Flight)
+        view->setProjectionMode(PointCloudView::ProjectionMode::Flight);
     view->setMeasurementModeEnabled(false);
     view->setSelectionModeEnabled(pointCloudToolMode == PointCloudToolMode::Selection);
     view->resetView();
@@ -347,6 +349,8 @@ void LivoxViewerWindow::onVisualizationFocusedTabChanged(int tabId)
     rebuildLvx2DeviceTab();
     updateLvx2PlaybackUi();
     updateSlamControlBarUi();
+    if (pointCloudView && pointCloudView->projectionMode() == PointCloudView::ProjectionMode::Flight)
+        pointCloudView->setFocus(Qt::OtherFocusReason);
 
     if (isOfflinePointCloudTab(tabId) && playbackState.active && playbackState.slidingWindowStart < 0) {
         showLvx2PlaybackFrame(std::max(0, playbackState.frame));

@@ -20,9 +20,9 @@ const ToolButton selectionTools[] = {
     {"select_lasso", "套索框选", "按住 Ctrl + 左键描绘轮廓，松开自动闭合"}
 };
 const ToolButton measureTools[] = {
-    {"measure_distance", "两点测距", "Ctrl + 左键依次选择 A、B 两点"},
-    {"measure_angle", "角度测量", "Ctrl + 左键依次选择 A、B、C，B 为顶点"},
-    {"measure_point", "单点选择", "Ctrl + 左键选择一个点查看属性"}
+    {"measure_distance", "两点测距", "左键依次单击 A、B 两点"},
+    {"measure_angle", "角度测量", "左键依次单击 A、B、C 三个不同的点，查看三个空间夹角"},
+    {"measure_point", "单点选择", "左键单击一个点查看属性"}
 };
 
 QString meters(double value)
@@ -191,7 +191,7 @@ void LivoxViewerWindow::onMeasurementUpdated()
     auto* heading = new QLabel(QString("%1　%2 / %3").arg(tool.name).arg(m.points.size()).arg(m.required()));
     heading->setStyleSheet("font-size: 15px; font-weight: bold;");
     root->addWidget(heading);
-    const QString hint = m.complete() ? QStringLiteral("Ctrl + 左键开始下一次测量，Esc 清除结果") : QString(tool.hint);
+    const QString hint = m.complete() ? QStringLiteral("左键单击开始下一次测量，Esc 清除结果") : QString(tool.hint);
     auto* help = new QLabel(hint);
     help->setWordWrap(true);
     root->addWidget(help);
@@ -216,9 +216,16 @@ void LivoxViewerWindow::onMeasurementUpdated()
         return field;
     };
     const QString metric = m.tool == MeasureTool::Distance ? "直线距离 AB" :
-                           m.tool == MeasureTool::Angle ? "空间夹角 ∠ABC" : "距原点";
+                           m.tool == MeasureTool::Angle ? "空间夹角" : "距原点";
     auto* result = card();
-    row(result, metric, m.resultText())->setStyleSheet("font-size: 20px; font-weight: bold; color: #2f8cff;");
+    const QString valueStyle = "font-size: 20px; font-weight: bold; color: #2f8cff;";
+    if (m.tool == MeasureTool::Angle) {
+        row(result, "A 点　∠BAC", m.angleText(0))->setStyleSheet(valueStyle);
+        row(result, "B 点　∠ABC", m.angleText(1))->setStyleSheet(valueStyle);
+        row(result, "C 点　∠ACB", m.angleText(2))->setStyleSheet(valueStyle);
+    } else {
+        row(result, metric, m.resultText())->setStyleSheet(valueStyle);
+    }
     const bool ab = m.points.size() >= 2;
     if (m.tool == MeasureTool::Distance) {
         const auto d = ab ? m.position(1) - m.position(0) : QVector3D();
@@ -233,9 +240,11 @@ void LivoxViewerWindow::onMeasurementUpdated()
         row(planes, "ΔXZ", ab ? meters(std::hypot(d.x(), d.z())) : "—");
         row(planes, "ΔYZ", ab ? meters(std::hypot(d.y(), d.z())) : "—");
     } else if (m.tool == MeasureTool::Angle) {
-        row(result, "AB", ab ? meters((m.position(1) - m.position(0)).length()) : "—");
-        row(result, "BC", m.complete() ? meters((m.position(2) - m.position(1)).length()) : "—");
-        row(result, "AC", m.complete() ? meters((m.position(2) - m.position(0)).length()) : "—");
+        root->addWidget(new QLabel("边长"));
+        auto* lengths = card();
+        row(lengths, "AB", ab ? meters((m.position(1) - m.position(0)).length()) : "—");
+        row(lengths, "BC", m.complete() ? meters((m.position(2) - m.position(1)).length()) : "—");
+        row(lengths, "AC", m.complete() ? meters((m.position(2) - m.position(0)).length()) : "—");
     }
     if (!m.points.isEmpty()) {
         root->addWidget(new QLabel("坐标（m）"));
@@ -267,8 +276,7 @@ void LivoxViewerWindow::onMeasurementUpdated()
     }
     measurementPanel->setWidget(content);
     const QString message = m.complete() ? metric + "　" + m.resultText()
-        : QString("%1　Ctrl + 左键选择 %2 点%3").arg(tool.name, QString(QChar('A' + int(m.points.size()))),
-            m.tool == MeasureTool::Angle && m.points.size() == 1 ? "（顶点）" : "");
+        : QString("%1　左键单击选择 %2 点，拖动旋转视图").arg(tool.name, QString(QChar('A' + int(m.points.size()))));
     statusLabelBar->setText(message);
     if (m.complete() && sender() == pointCloudView) logMessage(message);
 }

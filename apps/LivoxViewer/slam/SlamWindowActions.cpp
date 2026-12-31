@@ -767,6 +767,8 @@ int LivoxViewerWindow::ensureSlamVisualizationTab(const QString& sourcePath)
     slamPointCloudView->setEdlConfig(pointCloudEdlConfig);
     slamPointCloudView->setGridConfig(pointCloudGridConfig);
     slamPointCloudView->setGridVisible(realtimePointCloudView->isGridVisible());
+    if (realtimePointCloudView->projectionMode() == PointCloudView::ProjectionMode::Flight)
+        slamPointCloudView->setProjectionMode(PointCloudView::ProjectionMode::Flight);
     slamPointCloudView->setMeasurementModeEnabled(false);
     slamPointCloudView->setSelectionModeEnabled(pointCloudToolMode == PointCloudToolMode::Selection);
     connect(slamPointCloudView, &PointCloudView::lvx2FileDropped, this, &LivoxViewerWindow::onLvx2PlaybackFileDropped);

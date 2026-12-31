@@ -1113,17 +1113,18 @@ QWidget* LivoxViewerWindow::createViewerToolbar(QWidget* parent)
     });
     projectionGroup->addPrimaryWidget(createIconButton(perspectiveProjectionAction, projectionGroup, toolbarIconSize));
 
-    QAction* observerProjectionAction = new QAction(QIcon(":/icons/projection_observer.svg"), "观察者视角", this);
-    ThemeIconUtils::setThemedSvgIcon(observerProjectionAction, QStringLiteral(":/icons/projection_observer.svg"));
-    observerProjectionAction->setCheckable(true);
-    observerProjectionAction->setToolTip("从当前位置自由观察的透视视角");
-    projectionModeGroup->addAction(observerProjectionAction);
-    connect(observerProjectionAction, &QAction::triggered, this, [this]() {
+    QAction* flightAction = new QAction(QIcon(":/icons/projection_observer.svg"), "飞行视角", this);
+    ThemeIconUtils::setThemedSvgIcon(flightAction, QStringLiteral(":/icons/projection_observer.svg"));
+    flightAction->setCheckable(true);
+    flightAction->setToolTip("飞行视角\nW / S 前进、后退　A / D 左移、右移\nQ / E 上升、下降　Shift 临时加速\n左键拖动转向，滚轮上下调节飞行速度");
+    projectionModeGroup->addAction(flightAction);
+    connect(flightAction, &QAction::triggered, this, [this]() {
         forEachPointCloudView([](PointCloudView* view) {
-            view->setProjectionMode(PointCloudView::ProjectionMode::ObserverPerspective);
+            view->setProjectionMode(PointCloudView::ProjectionMode::Flight);
         });
+        if (pointCloudView) pointCloudView->setFocus(Qt::OtherFocusReason);
     });
-    projectionGroup->addPrimaryWidget(createIconButton(observerProjectionAction, projectionGroup, toolbarIconSize));
+    projectionGroup->addPrimaryWidget(createIconButton(flightAction, projectionGroup, toolbarIconSize));
 
     QAction* slamFollowProjectionAction = new QAction(QIcon(":/icons/projection_slam_follow.svg"), "SLAM 第三人称跟随", this);
     ThemeIconUtils::setThemedSvgIcon(slamFollowProjectionAction, QStringLiteral(":/icons/projection_slam_follow.svg"));
@@ -1138,7 +1139,7 @@ QWidget* LivoxViewerWindow::createViewerToolbar(QWidget* parent)
     projectionGroup->addPrimaryWidget(createIconButton(slamFollowProjectionAction, projectionGroup, toolbarIconSize));
     projectionGroup->moreMenu()->addAction(orthographicProjectionAction);
     projectionGroup->moreMenu()->addAction(perspectiveProjectionAction);
-    projectionGroup->moreMenu()->addAction(observerProjectionAction);
+    projectionGroup->moreMenu()->addAction(flightAction);
     projectionGroup->moreMenu()->addAction(slamFollowProjectionAction);
     toolbarLayout->addWidget(projectionGroup);
 

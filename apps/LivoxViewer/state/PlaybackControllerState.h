@@ -63,6 +63,7 @@ struct PlaybackControllerState
     quint64 loadToken = 0;
 
     QTimer* timer = nullptr;
+    QElapsedTimer flightBarRefresh;
     QWidget* bar = nullptr;
     QPushButton* playPauseButton = nullptr;
     QPushButton* firstFrameButton = nullptr;

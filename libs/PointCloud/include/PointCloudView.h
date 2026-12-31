@@ -25,6 +25,7 @@
 #include <QLineF>
 #include <QQuaternion>
 #include <QRect>
+#include <QSet>
 #include <QTimer>
 #include <QVector>
 #include <QVector3D>
@@ -66,7 +67,7 @@ public:
         int required() const { return tool == MeasureTool::Distance ? 2 : tool == MeasureTool::Angle ? 3 : 1; }
         bool complete() const { return points.size() == required(); }
         QVector3D position(int index) const;
-        double angleDegrees() const;
+        QString angleText(int vertex) const;
         QString resultText() const;
     };
 
@@ -93,7 +94,7 @@ public:
     enum class ProjectionMode {
         Perspective = 0,
         Orthographic = 1,
-        ObserverPerspective = 2,
+        Flight = 2,
         SlamPoseFollow = 3
     };
 
@@ -204,6 +205,8 @@ protected:
     void paintGL() override;
     void resizeGL(int w, int h) override;
     void keyPressEvent(QKeyEvent* event) override;
+    void keyReleaseEvent(QKeyEvent* event) override;
+    void focusOutEvent(QFocusEvent* event) override;
     void mousePressEvent(QMouseEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
     void mouseReleaseEvent(QMouseEvent *event) override;
@@ -241,6 +244,7 @@ private:
     void destroySlamRenderOverlay();
     QVector3D mapToArcball(const QPoint& p) const;
     bool pickNearestPoint(const QPoint& pos, PointCloudPoint& picked, int pixelRadius = 10);
+    void pickMeasurementPoint(const QPoint& pos);
     void uploadPointCloudPoints(QVector<PointCloudPoint>&& points);
     void uploadPointCloudSegment(PointCloudSegment& segment);
     void drawPointCloudSegments(bool edlActive);
@@ -276,6 +280,11 @@ private:
     QVector3D orbitCameraPosition() const;
     void syncViewerPositionFromOrbit();
     void syncOrbitTargetFromViewer();
+    bool handleFlightKey(QKeyEvent* event, bool pressed);
+    void advanceFlight();
+    void stopFlight();
+    float flightSpeed() const { return m_flightSpeed * (m_flightFast ? 4.0f : 1.0f); }
+    void turnFlightCamera(const QPoint& delta);
     void advanceSlamFollowSmoothing();
     QSize edlPhysicalSize() const;
     QSize widgetPhysicalSize() const;
@@ -480,6 +489,12 @@ private:
     QQuaternion m_orientation;
     QVector3D m_target;
     QVector3D m_viewerPosition;
+    QSet<int> m_flightKeys;
+    QTimer m_flightTimer;
+    QTimer m_flightSpeedHint;
+    QElapsedTimer m_flightClock;
+    float m_flightSpeed = 5.0f;
+    bool m_flightFast = false;
     QVector3D m_slamFollowPosition;
     QQuaternion m_slamFollowOrientation;
     QVector3D m_slamFollowTargetPosition;
@@ -526,6 +541,7 @@ private:
     QVector3D m_aabbMin;
     QVector3D m_aabbMax;
     bool m_measureMode = false;
+    bool m_measureClickPending = false;
     Measurement m_measurement;
 };
 
